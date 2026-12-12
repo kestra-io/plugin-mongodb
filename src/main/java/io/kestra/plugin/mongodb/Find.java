@@ -192,16 +192,16 @@ public class Find extends AbstractTask implements RunnableTask<Find.Output> {
 
         MongoCollection<BsonDocument> collection = this.collection(runContext, client, BsonDocument.class);
 
-        BsonDocument bsonFilter = queryHook.filter(MongoDbService.toDocument(runContext, this.filter));
+        BsonDocument bsonFilter = queryHook.filter(MongoDbService.toDocument(runContext, "filter", this.filter));
         logger.debug("Find: {}", bsonFilter);
 
         FindIterable<BsonDocument> find = collection.find(bsonFilter);
 
         if (this.projection != null) {
-            find.projection(MongoDbService.toDocument(runContext, this.projection));
+            find.projection(MongoDbService.toDocument(runContext, "projection", this.projection));
         }
 
-        var bsonSort = queryHook.sort(this.sort != null ? MongoDbService.toDocument(runContext, this.sort) : null);
+        var bsonSort = queryHook.sort(this.sort != null ? MongoDbService.toDocument(runContext, "sort", this.sort) : null);
         if (bsonSort != null) {
             find.sort(bsonSort);
         }

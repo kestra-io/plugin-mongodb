@@ -49,6 +49,8 @@ import static io.kestra.core.utils.Rethrow.throwFunction;
     title = "Bulk insert documents from internal storage",
     description = """
         Reads a Kestra internal storage file of JSON/BSON records and inserts them with MongoDB bulkWrite.
+        Each record must be a JSON object, one per line: a record that isn't, such as a JSON array holding the documents, fails the task with its record number.
+        A UTF-8 byte order mark at the start of the file is skipped.
         Inherits chunking (default 1000).
         Optionally derives _id from a field and removes that field.
         Objects whose first key is a MongoDB Extended JSON type wrapper (such as `$date`, `$oid` or `$numberDecimal`) are decoded to that BSON type; a malformed wrapper fails the task with the record and field it was found in.
@@ -137,10 +139,17 @@ public class Load extends AbstractLoad {
         return FileSerde.readAll(inputStream)
             .<WriteModel<Bson>>map(throwFunction(o ->
             {
+                var record = recordNumber.incrementAndGet();
+                if (!(o instanceof Map)) {
+                    throw new IllegalArgumentException(
+                        "Record " + record + " is " + describe(o) + ", not an object: Load expects one JSON object per line"
+                            + (o instanceof List ? ", so put each object of the array on its own line" : "")
+                    );
+                }
                 var values = (Map<String, Object>) o;
 
                 // decoded first so that an idKey given as an $oid wrapper is already an ObjectId
-                decodeExtendedJsonFields(values, recordNumber.incrementAndGet(), "", 1);
+                decodeExtendedJsonFields(values, record, "", 1);
 
                 if (rIdKey.isPresent()) {
                     var idKey = rIdKey.get();
@@ -171,6 +180,19 @@ public class Load extends AbstractLoad {
                     );
                 }
             });
+    }
+
+    private static String describe(Object value) {
+        if (value instanceof List) {
+            return "an array";
+        } else if (value instanceof Number) {
+            return "a number";
+        } else if (value instanceof String) {
+            return "a string";
+        } else if (value instanceof Boolean) {
+            return "a boolean";
+        }
+        return "a value of type " + value.getClass().getSimpleName();
     }
 
     private static void decodeExtendedJsonFields(Map<String, Object> document, long record, String path, int depth) throws JsonProcessingException {

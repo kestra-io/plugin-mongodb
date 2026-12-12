@@ -112,7 +112,7 @@ public class InsertOne extends AbstractTask implements RunnableTask<InsertOne.Ou
         try (MongoClient client = this.client(runContext)) {
             MongoCollection<Bson> collection = this.collection(runContext, client);
 
-            BsonDocument bsonDocument = MongoDbService.toDocument(runContext, this.document);
+            BsonDocument bsonDocument = MongoDbService.toDocument(runContext, "document", this.document);
             InsertOneResult insertOneResult;
             try {
                 insertOneResult = collection.insertOne(MongoDbService.withId(bsonDocument));

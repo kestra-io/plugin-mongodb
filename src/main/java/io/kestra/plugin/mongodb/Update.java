@@ -139,8 +139,8 @@ public class Update extends AbstractTask implements RunnableTask<Update.Output> 
 
         var rOperation = runContext.render(this.operation).as(Operation.class).orElseThrow();
 
-        BsonDocument bsonDocument = MongoDbService.toDocument(runContext, this.document);
-        BsonDocument bsonFilter = MongoDbService.toDocument(runContext, this.filter);
+        BsonDocument bsonDocument = MongoDbService.toDocument(runContext, "document", this.document);
+        BsonDocument bsonFilter = MongoDbService.toDocument(runContext, "filter", this.filter);
         // An empty $set can come from a null dropped in core, so fail instead of a silent no-op.
         if (bsonDocument.containsKey("$set") && bsonDocument.get("$set").isDocument() && bsonDocument.getDocument("$set").isEmpty()) {
             throw new IllegalArgumentException("`$set` must not be empty: it changes nothing and can come from a dropped null. Pass `document` as a JSON string when a null is needed, for example '{\"$set\": {\"k\": null}}'.");

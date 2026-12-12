@@ -1,9 +1,11 @@
 package io.kestra.plugin.mongodb;
 
 import java.io.BufferedInputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -56,6 +58,8 @@ import reactor.core.publisher.Flux;
 @Getter
 @NoArgsConstructor
 public abstract class AbstractLoad extends AbstractTask implements RunnableTask<AbstractLoad.Output> {
+    private static final byte[] UTF8_BOM = {(byte) 0xEF, (byte) 0xBB, (byte) 0xBF};
+
     @Schema(
         title = "Source file",
         description = "Path in internal storage (kestra://...) containing BSON or JSON documents to stream into MongoDB."
@@ -90,6 +94,7 @@ public abstract class AbstractLoad extends AbstractTask implements RunnableTask<
             InputStream inputStream = new BufferedInputStream(runContext.storage().getFile(from), FileSerde.BUFFER_SIZE)
         ) {
             MongoCollection<Bson> collection = this.collection(runContext, client);
+            skipUtf8Bom(inputStream);
 
             AtomicLong count = new AtomicLong();
             var progress = new Progress(collection.getWriteConcern().isAcknowledged());
@@ -137,6 +142,14 @@ public abstract class AbstractLoad extends AbstractTask implements RunnableTask<
             );
 
             return progress.output(count.get());
+        }
+    }
+
+    // files saved as "UTF-8 with BOM", as Excel, PowerShell and Notepad do, start with it, and neither reader accepts it
+    private static void skipUtf8Bom(InputStream inputStream) throws IOException {
+        inputStream.mark(UTF8_BOM.length);
+        if (!Arrays.equals(inputStream.readNBytes(UTF8_BOM.length), UTF8_BOM)) {
+            inputStream.reset();
         }
     }
 
