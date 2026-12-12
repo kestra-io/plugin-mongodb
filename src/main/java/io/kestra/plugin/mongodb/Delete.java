@@ -134,7 +134,7 @@ public class Delete extends AbstractTask implements RunnableTask<Delete.Output> 
                 var many = Operation.DELETE_MANY.equals(rOperation);
                 var cause = MongoDbService.unknownWriteOutcome(e, many);
                 if (cause == null) {
-                    throw e;
+                    throw MongoDbService.withClosedConnectionHint(e);
                 }
 
                 // no outputs or metrics: there is no count to report, and a zero would read as "nothing was deleted"

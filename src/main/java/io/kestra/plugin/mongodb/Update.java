@@ -174,7 +174,7 @@ public class Update extends AbstractTask implements RunnableTask<Update.Output> 
                 var many = Operation.UPDATE_MANY.equals(rOperation);
                 var cause = MongoDbService.unknownWriteOutcome(e, many);
                 if (cause == null) {
-                    throw e;
+                    throw MongoDbService.withClosedConnectionHint(e);
                 }
 
                 // no outputs or metrics: there is no count to report, and a zero would read as "nothing was applied"

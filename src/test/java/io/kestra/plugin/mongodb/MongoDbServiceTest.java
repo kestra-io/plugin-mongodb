@@ -1,5 +1,6 @@
 package io.kestra.plugin.mongodb;
 
+import java.net.SocketException;
 import java.util.Map;
 import java.util.UUID;
 
@@ -17,8 +18,13 @@ import org.bson.types.Decimal128;
 import org.bson.types.ObjectId;
 import org.junit.jupiter.api.Test;
 
+import com.mongodb.MongoSocketReadException;
+import com.mongodb.MongoTimeoutException;
+import com.mongodb.ServerAddress;
+
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.is;
+import static org.hamcrest.Matchers.sameInstance;
 
 /**
  * Pins the String form of every kind of document id reported by InsertOne and Update.
@@ -77,5 +83,45 @@ class MongoDbServiceTest {
             is("{\"a\": 1, \"b\": \"x\\\"y\"}")
         );
         assertThat(MongoDbService.toIdString(new BsonDateTime(1_704_067_200_000L)), is("{\"$date\": \"2024-01-01T00:00:00Z\"}"));
+    }
+
+    @Test
+    void closedConnectionIsRecognizedInTheErrorAndItsCauses() {
+        var closed = new MongoSocketReadException("Prematurely reached end of stream", new ServerAddress());
+
+        assertThat(MongoDbService.isClosedConnection(closed), is(true));
+        assertThat(MongoDbService.isClosedConnection(new RuntimeException(closed)), is(true));
+        // the monitoring connection's error only appears in the cluster view of a server selection timeout
+        assertThat(MongoDbService.isClosedConnection(new MongoTimeoutException(
+            "Timed out while waiting for a server that matches ReadPreferenceServerSelector{readPreference=primary}. Client view of cluster state is "
+                + "{type=UNKNOWN, servers=[{address=mongo:27017, type=UNKNOWN, state=CONNECTING, exception={com.mongodb.MongoSocketReadException: Prematurely reached end of stream}}]"
+        )), is(true));
+    }
+
+    @Test
+    void otherConnectionErrorsAreNotReportedAsAClosedConnection() {
+        var reset = new MongoSocketReadException("Exception receiving message", new ServerAddress(), new SocketException("Connection reset"));
+        var refused = new MongoTimeoutException(
+            "Timed out while waiting for a server that matches WritableServerSelector. Client view of cluster state is "
+                + "{type=UNKNOWN, servers=[{address=mongo:27017, type=UNKNOWN, state=CONNECTING, exception={com.mongodb.MongoSocketOpenException: Exception opening socket}}]"
+        );
+
+        assertThat(MongoDbService.isClosedConnection(reset), is(false));
+        assertThat(MongoDbService.isClosedConnection(refused), is(false));
+        assertThat(MongoDbService.withClosedConnectionHint(refused), sameInstance(refused));
+        assertThat(MongoDbService.errorMessage(refused), is(refused.getMessage()));
+    }
+
+    @Test
+    void closedConnectionErrorNamesTheLikelyCausesAndKeepsTheDriverError() {
+        var closed = new MongoSocketReadException("Prematurely reached end of stream", new ServerAddress());
+
+        var e = MongoDbService.withClosedConnectionHint(closed);
+
+        assertThat(e.getMessage(), is(
+            "MongoDB closed the connection without replying, which it does when it has reached its connection limit (`net.maxIncomingConnections`) "
+                + "or requires TLS and the URI doesn't set `tls=true`; check the MongoDB server log: Prematurely reached end of stream"
+        ));
+        assertThat(e.getCause(), sameInstance(closed));
     }
 }
