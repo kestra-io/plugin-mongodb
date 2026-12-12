@@ -21,6 +21,7 @@ import io.kestra.core.models.triggers.*;
 import io.kestra.core.runners.RunContext;
 
 import io.swagger.v3.oas.annotations.media.Schema;
+import jakarta.validation.constraints.NotNull;
 import lombok.*;
 import lombok.experimental.SuperBuilder;
 
@@ -119,18 +120,21 @@ public class Trigger extends AbstractTrigger implements PollingTriggerInterface,
     @Schema(
         title = "MongoDB connection"
     )
+    @NotNull
     @PluginProperty(group = "connection")
     private MongoDbConnection connection;
 
     @Schema(
         title = "Database name"
     )
+    @NotNull
     @PluginProperty(group = "connection")
     private Property<String> database;
 
     @Schema(
         title = "Collection name"
     )
+    @NotNull
     @PluginProperty(group = "advanced")
     private Property<String> collection;
 
