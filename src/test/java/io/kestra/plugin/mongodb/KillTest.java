@@ -1,5 +1,6 @@
 package io.kestra.plugin.mongodb;
 
+import java.net.ServerSocket;
 import java.time.ZonedDateTime;
 import java.util.ArrayList;
 import java.util.List;
@@ -15,8 +16,14 @@ import org.bson.Document;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.testcontainers.containers.GenericContainer;
+import org.testcontainers.containers.wait.strategy.Wait;
+import org.testcontainers.utility.DockerImageName;
 
+import com.github.dockerjava.api.model.ExposedPort;
+import com.github.dockerjava.api.model.PortBinding;
 import com.mongodb.client.MongoClient;
+import com.mongodb.client.MongoClients;
 
 import io.kestra.core.junit.annotations.KestraTest;
 import io.kestra.core.models.conditions.ConditionContext;
@@ -107,6 +114,47 @@ class KillTest extends MongoDbContainer {
 
         assertThrows(ExecutionException.class, () -> run.get(KILLED_WITHIN_SECONDS, TimeUnit.SECONDS));
         awaitNoOperation(database);
+    }
+
+    @Test
+    void killStopsFindOnASecondary() throws Exception {
+        int primaryPort;
+        int secondaryPort;
+        try (ServerSocket first = new ServerSocket(0); ServerSocket second = new ServerSocket(0)) {
+            primaryPort = first.getLocalPort();
+            secondaryPort = second.getLocalPort();
+        }
+        String replicaSetUri = "mongodb://localhost:%d,localhost:%d/?replicaSet=rs".formatted(primaryPort, secondaryPort);
+
+        try (
+            GenericContainer<?> ignored = startReplicaSet(primaryPort, secondaryPort);
+            MongoClient replicaSet = MongoClients.create(replicaSetUri);
+            MongoClient secondary = MongoClients.create("mongodb://localhost:%d/?directConnection=true".formatted(secondaryPort))
+        ) {
+            String database = seed(replicaSet, 100);
+            long deadline = System.currentTimeMillis() + 10_000;
+            while (secondary.getDatabase(database).getCollection(COLLECTION).countDocuments() < 100) {
+                assertThat("the documents must reach the secondary", System.currentTimeMillis() < deadline, is(true));
+                Thread.sleep(20);
+            }
+
+            Find find = Find.builder()
+                .id("find")
+                .type(Find.class.getName())
+                .connection(MongoDbConnection.builder().uri(Property.ofValue(replicaSetUri + "&readPreference=secondary")).build())
+                .database(Property.ofValue(database))
+                .collection(Property.ofValue(COLLECTION))
+                .filter(SLOW_FILTER)
+                .build();
+
+            FutureTask<Find.Output> run = start(() -> find.run(runContextFactory.of()));
+            awaitOperation(secondary, database);
+
+            find.kill();
+
+            assertThrows(ExecutionException.class, () -> run.get(KILLED_WITHIN_SECONDS, TimeUnit.SECONDS));
+            awaitNoOperation(secondary, database);
+        }
     }
 
     @Test
@@ -247,13 +295,43 @@ class KillTest extends MongoDbContainer {
     }
 
     private static String seed(int documents) {
+        return seed(monitor, documents);
+    }
+
+    private static String seed(MongoClient client, int documents) {
         String database = "kill_" + IdUtils.create().toLowerCase(Locale.ROOT);
         List<Document> batch = new ArrayList<>();
         for (int i = 0; i < documents; i++) {
             batch.add(new Document("_id", i).append("touched", false));
         }
-        monitor.getDatabase(database).getCollection(COLLECTION).insertMany(batch);
+        client.getDatabase(database).getCollection(COLLECTION).insertMany(batch);
         return database;
+    }
+
+    /**
+     * Starts a two-member replica set, both members in one container, each on the same port inside and outside it, so
+     * that their {@code localhost} addresses work from the test and from each other.
+     */
+    private static GenericContainer<?> startReplicaSet(int primaryPort, int secondaryPort) throws Exception {
+        GenericContainer<?> container = new GenericContainer<>(DockerImageName.parse("mongo:9.0"))
+            .withCommand("bash", "-c", """
+                mkdir -p /data/primary /data/secondary \
+                && mongod --replSet rs --bind_ip_all --port %1$d --dbpath /data/primary --fork --logpath /data/primary.log \
+                && exec mongod --replSet rs --bind_ip_all --port %2$d --dbpath /data/secondary""".formatted(primaryPort, secondaryPort))
+            .withCreateContainerCmdModifier(
+                cmd -> cmd
+                    .withExposedPorts(ExposedPort.tcp(primaryPort), ExposedPort.tcp(secondaryPort))
+                    .getHostConfig()
+                    .withPortBindings(PortBinding.parse(primaryPort + ":" + primaryPort), PortBinding.parse(secondaryPort + ":" + secondaryPort))
+            )
+            .waitingFor(Wait.forLogMessage("(?i).*waiting for connections.*", 1));
+        container.start();
+
+        var initiate = container.execInContainer("mongosh", "--quiet", "--port", String.valueOf(primaryPort), "--eval", """
+            rs.initiate({_id: "rs", members: [{_id: 0, host: "localhost:%d", priority: 2}, {_id: 1, host: "localhost:%d", priority: 1}]})
+            """.formatted(primaryPort, secondaryPort));
+        assertThat(initiate.getStdout() + initiate.getStderr(), initiate.getExitCode(), is(0));
+        return container;
     }
 
     private static List<Document> slowFind(String database) {
@@ -273,8 +351,8 @@ class KillTest extends MongoDbContainer {
         return task;
     }
 
-    private static List<Document> operations(String database) {
-        return monitor.getDatabase("admin")
+    private static List<Document> operations(MongoClient server, String database) {
+        return server.getDatabase("admin")
             .aggregate(
                 List.of(
                     new Document("$currentOp", new Document("allUsers", true)),
@@ -285,17 +363,25 @@ class KillTest extends MongoDbContainer {
     }
 
     private static void awaitOperation(String database) throws InterruptedException {
+        awaitOperation(monitor, database);
+    }
+
+    private static void awaitOperation(MongoClient server, String database) throws InterruptedException {
         long deadline = System.currentTimeMillis() + 10_000;
-        while (operations(database).isEmpty()) {
+        while (operations(server, database).isEmpty()) {
             assertThat("the operation must reach the server", System.currentTimeMillis() < deadline, is(true));
             Thread.sleep(20);
         }
     }
 
     private static void awaitNoOperation(String database) throws InterruptedException {
+        awaitNoOperation(monitor, database);
+    }
+
+    private static void awaitNoOperation(MongoClient server, String database) throws InterruptedException {
         // an operation that is not killed keeps running for several more seconds
         long deadline = System.currentTimeMillis() + 4_000;
-        while (!operations(database).isEmpty()) {
+        while (!operations(server, database).isEmpty()) {
             assertThat("the server must stop the killed operation", System.currentTimeMillis() < deadline, is(true));
             Thread.sleep(20);
         }
