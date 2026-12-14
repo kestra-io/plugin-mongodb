@@ -22,6 +22,7 @@ import org.testcontainers.utility.DockerImageName;
 
 import com.github.dockerjava.api.model.ExposedPort;
 import com.github.dockerjava.api.model.PortBinding;
+import com.mongodb.MongoException;
 import com.mongodb.client.MongoClient;
 import com.mongodb.client.MongoClients;
 
@@ -132,10 +133,25 @@ class KillTest extends MongoDbContainer {
             MongoClient secondary = MongoClients.create("mongodb://localhost:%d/?directConnection=true".formatted(secondaryPort))
         ) {
             String database = seed(replicaSet, 100);
-            long deadline = System.currentTimeMillis() + 10_000;
-            while (secondary.getDatabase(database).getCollection(COLLECTION).countDocuments() < 100) {
-                assertThat("the documents must reach the secondary", System.currentTimeMillis() < deadline, is(true));
-                Thread.sleep(20);
+            // the read must be routable through the replica set URI the task uses, not only reachable by a direct
+            // connection: until the driver sees a readable secondary, the task would wait in server selection
+            // and the operation would never show up on the secondary
+            MongoClient secondaryRead = MongoClients.create(replicaSetUri + "&readPreference=secondary");
+            try {
+                long deadline = System.currentTimeMillis() + 60_000;
+                while (true) {
+                    try {
+                        if (secondaryRead.getDatabase(database).getCollection(COLLECTION).countDocuments() >= 100) {
+                            break;
+                        }
+                    } catch (MongoException e) {
+                        // no readable secondary yet
+                    }
+                    assertThat("the documents must be readable from the secondary", System.currentTimeMillis() < deadline, is(true));
+                    Thread.sleep(100);
+                }
+            } finally {
+                secondaryRead.close();
             }
 
             Find find = Find.builder()
@@ -148,7 +164,7 @@ class KillTest extends MongoDbContainer {
                 .build();
 
             FutureTask<Find.Output> run = start(() -> find.run(runContextFactory.of()));
-            awaitOperation(secondary, database);
+            awaitOperation(secondary, database, run);
 
             find.kill();
 
@@ -367,8 +383,17 @@ class KillTest extends MongoDbContainer {
     }
 
     private static void awaitOperation(MongoClient server, String database) throws InterruptedException {
-        long deadline = System.currentTimeMillis() + 10_000;
+        awaitOperation(server, database, null);
+    }
+
+    private static void awaitOperation(MongoClient server, String database, FutureTask<?> run) throws InterruptedException {
+        long deadline = System.currentTimeMillis() + 30_000;
         while (operations(server, database).isEmpty()) {
+            if (run != null && run.isDone()) {
+                // the task ended before it was ever seen: report why instead of a bare timeout
+                var failure = assertThrows(ExecutionException.class, run::get);
+                throw new AssertionError("the operation ended without being seen on the server: " + failure.getCause(), failure.getCause());
+            }
             assertThat("the operation must reach the server", System.currentTimeMillis() < deadline, is(true));
             Thread.sleep(20);
         }
