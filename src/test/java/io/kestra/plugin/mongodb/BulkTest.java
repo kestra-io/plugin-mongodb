@@ -44,12 +44,17 @@ import io.kestra.core.storages.StorageInterface;
 import io.kestra.core.tenant.TenantService;
 import io.kestra.core.utils.IdUtils;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import jakarta.inject.Inject;
 import lombok.experimental.SuperBuilder;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.FluxSink;
 
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.instanceOf;
@@ -241,6 +246,47 @@ class BulkTest extends MongoDbContainer {
             stored.stream().map(document -> document.get("document")).toList(),
             containsInAnyOrder("plain text", List.of(new Document("a", 1)), null)
         );
+    }
+
+    @Test
+    void insertOneWithDocumentObjectAndOtherKeysLogsAWarning() throws Exception {
+        var database = newDatabase();
+        var runContext = runContextFactory.of();
+        var uri = store(
+            "{\"insertOne\": {\"document\": {\"title\": \"Report\"}}}",
+            "{\"insertOne\": {\"_id\": 1, \"document\": {\"title\": \"Report\"}, \"kind\": \"flat\"}}",
+            "{\"insertOne\": {\"_id\": 2, \"kind\": \"flat\"}}",
+            "{\"insertOne\": {\"_id\": 3, \"document\": \"plain text\"}}"
+        );
+        var bulk = Bulk.builder()
+            .connection(MongoDbConnection.builder().uri(Property.ofValue(connectionUri)).build())
+            .database(Property.ofValue(database))
+            .collection(Property.ofValue("mixed"))
+            .from(Property.ofValue(uri.toString()))
+            .build();
+
+        var logger = (Logger) runContext.logger();
+        var appender = new ListAppender<ILoggingEvent>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            bulk.run(runContext);
+        } finally {
+            logger.detachAppender(appender);
+        }
+
+        var warnings = appender.list.stream()
+            .filter(event -> event.getLevel() == Level.WARN)
+            .map(ILoggingEvent::getFormattedMessage)
+            .toList();
+        assertThat(
+            warnings,
+            contains(
+                "Line 2: insertOne has a `document` object next to other keys [_id, kind], so the whole body is stored as a flat document with `document` as a field. "
+                    + "Use {\"insertOne\": {\"document\": {...}}} to insert only the document, or the flat form without the nested `document`"
+            )
+        );
+        assertThat(findAll(database, "mixed"), hasSize(4));
     }
 
     @Test
