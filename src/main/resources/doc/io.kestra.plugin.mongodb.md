@@ -1,10 +1,10 @@
 # How to use the MongoDB plugin
 
-Connect to any MongoDB deployment — local, Atlas, or replica set — to query, write, and trigger flows from collection changes.
+Connect to any MongoDB deployment — local, Atlas, or replica set — to query and write data, and to trigger flows by polling a collection.
 
 ## Authentication
 
-Set the `uri` property to a MongoDB connection string (e.g., `mongodb://user:password@host:27017/dbname`). For Atlas, use the `mongodb+srv://` scheme. Store the full URI in a [secret](https://kestra.io/docs/concepts/secret) to avoid exposing credentials. Alternatively, set `host`, `port`, `username`, and `password` individually if you prefer not to construct the URI manually.
+Set the `uri` property to a MongoDB connection string (e.g., `mongodb://user:password@host:27017/dbname`). For Atlas, use the `mongodb+srv://` scheme. Store the full URI in a [secret](https://kestra.io/docs/concepts/secret) to avoid exposing credentials. `uri` is the only connection property. If the username and password are stored in separate secrets, build the URI from them, e.g. `mongodb://{{ secret('MONGO_USER') }}:{{ secret('MONGO_PASSWORD') }}@host:27017`, and [percent-encode](https://www.mongodb.com/docs/manual/reference/connection-string-formats/) reserved characters such as `@`, `:` or `/` in the stored values.
 
 ## Common properties
 
@@ -12,6 +12,6 @@ Set `database` and `collection` on each task.
 
 ## Tasks
 
-`Find` retrieves documents matching a filter and returns them as Kestra internal storage for downstream tasks. `Aggregate` runs a pipeline and is the right choice for grouped, transformed, or multi-stage queries. `InsertOne` adds a single document; `Bulk` handles batched write operations (inserts, updates, deletes) in a single request — use `Bulk` when writing multiple documents to avoid per-document round trips. `Update` modifies matching documents and `Delete` removes them. `Load` writes records from a Kestra internal storage file into a collection — use it after a download or transform step to ingest structured data.
+`Find` retrieves documents matching a filter and returns them in the `rows` output; for large results, set `store: true` to write them to Kestra internal storage and get their `uri` instead. `Aggregate` runs a pipeline and is the right choice for grouped, transformed, or multi-stage queries. `InsertOne` adds a single document; `Bulk` reads write operations (inserts, updates, replaces, deletes) from an internal storage file and sends them in batches of `chunk` operations (1000 by default) — use it when writing multiple documents to avoid per-document round trips. `Update` modifies or replaces a document and `Delete` removes one; both act on the first match by default, so set `operation` to `UPDATE_MANY` or `DELETE_MANY` to apply them to every match. `Load` writes records from a Kestra internal storage file into a collection — use it after a download or transform step to ingest structured data.
 
-`Trigger` polls a collection on a schedule and starts one execution per batch of new documents matching a filter. Use it to drive downstream processing whenever new data arrives in MongoDB.
+`Trigger` polls a collection with a find query every `interval` (60 seconds by default) and starts an execution for each poll that returns documents, including documents an earlier poll already returned. To process new data once, set `watermarkField` to a field whose value only increases when a document is added or updated, such as `updatedAt` or `_id`.
