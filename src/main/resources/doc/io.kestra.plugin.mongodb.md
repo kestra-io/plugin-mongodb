@@ -6,6 +6,8 @@ Connect to any MongoDB deployment — local, Atlas, or replica set — to query,
 
 Set the `uri` property to a MongoDB connection string (e.g., `mongodb://user:password@host:27017/dbname`). For Atlas, use the `mongodb+srv://` scheme. Store the full URI in a [secret](https://kestra.io/docs/concepts/secret) to avoid exposing credentials. Alternatively, set `host`, `port`, `username`, and `password` individually if you prefer not to construct the URI manually.
 
+For a server whose TLS certificate comes from a private CA, set `caCertificate` to the PEM certificate of that CA. Add `clientCertificate` and `clientKey` when the server requires a client certificate or for X.509 authentication. The MongoDB Java driver ignores the `tlsCAFile` and `tlsCertificateKeyFile` URI options, so use these properties instead.
+
 ## Common properties
 
 Set `database` and `collection` on each task.
