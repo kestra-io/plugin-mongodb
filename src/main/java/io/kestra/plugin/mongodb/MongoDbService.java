@@ -7,6 +7,7 @@ import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
@@ -167,10 +168,16 @@ public abstract class MongoDbService {
         }
     }
 
+    /**
+     * Renders a document property: a map, or a string holding a JSON object, which fails with the property's name
+     * when it isn't one.
+     *
+     * @param property the property's name, such as "filter", used in the error
+     */
     @SuppressWarnings("unchecked")
-    public static BsonDocument toDocument(RunContext runContext, Object value) throws IllegalVariableEvaluationException, IOException {
+    public static BsonDocument toDocument(RunContext runContext, String property, Object value) throws IllegalVariableEvaluationException, IOException {
         if (value instanceof String) {
-            return parse(runContext.render((String) value));
+            return parseProperty(property, runContext.render((String) value));
         } else if (value instanceof Map) {
             return toDocument(runContext.render((Map<String, Object>) value));
         } else if (value == null) {
@@ -178,6 +185,43 @@ public abstract class MongoDbService {
         } else {
             throw new IllegalVariableEvaluationException("Invalid value type '" + value.getClass() + "'");
         }
+    }
+
+    // what Long.parseLong reports for an integer that doesn't fit in 64 bits
+    private static final Pattern INTEGER_OUT_OF_RANGE = Pattern.compile("For input string: \"(-?\\d+)\"");
+
+    // no cause: the message already carries the reason, and a cause is logged as a second ERROR line
+    static BsonDocument parseProperty(String property, String json) {
+        if (json.isBlank()) {
+            throw new IllegalArgumentException("`" + property + "` rendered to an empty string, which isn't a JSON object: check the expression it's rendered from");
+        }
+
+        try {
+            return parse(json);
+        } catch (NestingTooDeepException e) {
+            throw e;
+        } catch (RuntimeException e) {
+            var reason = String.valueOf(e.getMessage());
+            var hint = invalidJsonHint(json, e);
+            if (hint != null) {
+                reason = (reason.endsWith(".") ? reason.substring(0, reason.length() - 1) : reason) + ". " + hint;
+            }
+            throw new IllegalArgumentException("`" + property + "` is not a valid JSON object: " + reason);
+        }
+    }
+
+    // the driver's reader reports these two mistakes with bare JDK errors that don't say what is wrong
+    private static String invalidJsonHint(String json, RuntimeException e) {
+        var outOfRange = e instanceof NumberFormatException && e.getMessage() != null ? INTEGER_OUT_OF_RANGE.matcher(e.getMessage()) : null;
+        if (outOfRange != null && outOfRange.matches()) {
+            return "An integer must fit in 64 bits: write a larger one as {\"$numberDecimal\": \"" + outOfRange.group(1) + "\"} or as a string";
+        }
+
+        if (json.indexOf('\\') >= 0) {
+            return "In JSON, a backslash starts an escape sequence such as \\n: write \\\\ for a literal backslash, for example in a Windows path";
+        }
+
+        return null;
     }
 
     // for values that are already rendered: rendering them again would evaluate data as Pebble expressions

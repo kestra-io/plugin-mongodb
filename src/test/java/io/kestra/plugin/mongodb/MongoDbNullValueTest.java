@@ -33,7 +33,7 @@ class MongoDbNullValueTest {
         filter.put("deletedAt", null);
         filter.put("name", "kept");
 
-        var document = MongoDbService.toDocument(this.runContext(), filter);
+        var document = MongoDbService.toDocument(this.runContext(), "filter", filter);
 
         assertThat(document.containsKey("deletedAt"), is(true));
         assertThat(document.get("deletedAt").isNull(), is(true));
@@ -47,7 +47,7 @@ class MongoDbNullValueTest {
         var update = new LinkedHashMap<String, Object>();
         update.put("$set", set);
 
-        var document = MongoDbService.toDocument(this.runContext(), update);
+        var document = MongoDbService.toDocument(this.runContext(), "document", update);
 
         assertThat(document.getDocument("$set").get("k").isNull(), is(true));
     }
@@ -57,14 +57,14 @@ class MongoDbNullValueTest {
         var filter = new LinkedHashMap<String, Object>();
         filter.put("k", Map.of("$in", Arrays.asList("x", null)));
 
-        var document = MongoDbService.toDocument(this.runContext(), filter);
+        var document = MongoDbService.toDocument(this.runContext(), "filter", filter);
 
         assertThat(document.getDocument("k").getArray("$in").get(1).isNull(), is(true));
     }
 
     @Test
     void stringFormStillParsesANull() throws Exception {
-        var document = MongoDbService.toDocument(this.runContext(), "{\"k\": null}");
+        var document = MongoDbService.toDocument(this.runContext(), "filter", "{\"k\": null}");
 
         assertThat(document.get("k").isNull(), is(true));
     }
@@ -81,7 +81,7 @@ class MongoDbNullValueTest {
         var task = JacksonMapper.ofJson().readValue(JacksonMapper.ofJson().writeValueAsString(built), Delete.class);
 
         assertNullEntry(task.getFilter(), "deletedAt");
-        var document = MongoDbService.toDocument(this.runContext(), task.getFilter());
+        var document = MongoDbService.toDocument(this.runContext(), "filter", task.getFilter());
         assertThat(document.get("deletedAt").isNull(), is(true));
     }
 
