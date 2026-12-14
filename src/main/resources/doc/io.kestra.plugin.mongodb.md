@@ -6,6 +6,12 @@ Connect to any MongoDB deployment — local, Atlas, or replica set — to query,
 
 Set the `uri` property to a MongoDB connection string (e.g., `mongodb://user:password@host:27017/dbname`). For Atlas, use the `mongodb+srv://` scheme. Store the full URI in a [secret](https://kestra.io/docs/concepts/secret) to avoid exposing credentials. Alternatively, set `host`, `port`, `username`, and `password` individually if you prefer not to construct the URI manually.
 
+For replica-set deployments, the MongoDB driver sets no socket timeout by default (`socketTimeoutMS=0`), so an in-flight write or read against an unreachable primary waits on the socket instead of moving to the newly elected primary during a network partition. Add `socketTimeoutMS` (or `timeoutMS` on recent drivers) to the connection URI so operations fail fast and retry on the new primary, for example:
+
+```text
+mongodb://m1:27017,m2:27017,m3:27017/?replicaSet=rs0&socketTimeoutMS=15000
+```
+
 ## Common properties
 
 Set `database` and `collection` on each task.
