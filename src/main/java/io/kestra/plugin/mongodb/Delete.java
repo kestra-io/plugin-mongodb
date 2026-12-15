@@ -104,7 +104,7 @@ public class Delete extends AbstractTask implements RunnableTask<Delete.Output> 
             throw new IllegalArgumentException("`filter` is required with DELETE_MANY: set `filter: '{}'` to delete every document in the collection.");
         }
 
-        BsonDocument bsonFilter = MongoDbService.toDocument(runContext, this.filter);
+        BsonDocument bsonFilter = MongoDbService.toDocument(runContext, "filter", this.filter);
         // An empty map can come from a null dropped in core, so only the string form may delete everything.
         if (Operation.DELETE_MANY.equals(rOperation) && this.filter instanceof Map && bsonFilter.isEmpty()) {
             throw new IllegalArgumentException("`filter` must not be an empty map with DELETE_MANY: it deletes every document and can come from a dropped null. Set `filter: '{}'` to delete every document in the collection.");

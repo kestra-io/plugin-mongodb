@@ -49,7 +49,7 @@ import static io.kestra.core.utils.Rethrow.throwConsumer;
         Blank and whitespace-only lines are skipped.
         Delete, update and replace operations support `collation` and `hint`.
         Inherits chunking from AbstractLoad (default 1000 per bulk request).
-        The file must be UTF-8: a line that isn't valid UTF-8 fails the task with its line number.
+        The file must be UTF-8: a line that isn't valid UTF-8 fails the task with its line number. A byte order mark at the start of the file is skipped.
         When an operation fails, the task fails with its record number (counting emitted operations, not file lines); when a line can't be read, with its line number.
         Either way, its outputs count the operations applied before it, which are kept.
         A retry runs every line again, so it is only safe for operations that change nothing more when repeated, such as `replaceOne`, or `updateOne` with `$set`, using `upsert: true` as long as the filter still matches the document after the modification (such as filtering directly on `_id`): an `insertOne` is inserted again, or fails with a duplicate key error if it sets `_id`, `$inc` or `$push` updates are applied twice, and a `deleteOne` whose filter matches several documents deletes another one.
