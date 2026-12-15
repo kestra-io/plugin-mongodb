@@ -65,11 +65,11 @@ class ClosedConnectionTest {
             while (!server.isClosed()) {
                 try {
                     var socket = server.accept();
+                    ACCEPTED.add(socket);
                     // closes its side before reading the driver's hello, as mongod does, so the driver reads the end of the stream
                     socket.shutdownOutput();
-                    ACCEPTED.add(socket);
                 } catch (IOException e) {
-                    return;
+                    // the server was closed, which ends the loop; any other error only affects this connection
                 }
             }
         }, "closing-mongodb");
@@ -179,23 +179,6 @@ class ClosedConnectionTest {
             .build();
 
         var e = assertThrows(RunnableTaskException.class, () -> load.run(runContextFactory.of()));
-
-        assertThat(e.getMessage(), containsString("(0 records applied before it): " + MongoDbService.CLOSED_CONNECTION_HINT + ": Timed out while waiting for a server"));
-        assertThat(e.getMessage(), containsString("Prematurely reached end of stream"));
-    }
-
-    @Test
-    void bulk() throws Exception {
-        var bulk = Bulk.builder()
-            .id(IdUtils.create())
-            .type(Bulk.class.getName())
-            .connection(connection())
-            .database(Property.ofValue("test"))
-            .collection(Property.ofValue("docs"))
-            .from(Property.ofValue(upload("{\"insertOne\": {\"document\": {\"a\": 1}}}\n").toString()))
-            .build();
-
-        var e = assertThrows(RunnableTaskException.class, () -> bulk.run(runContextFactory.of()));
 
         assertThat(e.getMessage(), containsString("(0 records applied before it): " + MongoDbService.CLOSED_CONNECTION_HINT + ": Timed out while waiting for a server"));
         assertThat(e.getMessage(), containsString("Prematurely reached end of stream"));

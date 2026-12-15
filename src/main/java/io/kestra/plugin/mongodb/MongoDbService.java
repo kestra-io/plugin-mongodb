@@ -23,6 +23,7 @@ import com.mongodb.MongoSocketReadException;
 import com.mongodb.MongoTimeoutException;
 import com.mongodb.MongoWriteConcernException;
 import com.mongodb.MongoWriteException;
+import org.apache.commons.lang3.exception.ExceptionUtils;
 import org.bson.BsonBinarySubType;
 import org.bson.BsonDocument;
 import org.bson.BsonObjectId;
@@ -40,6 +41,12 @@ public abstract class MongoDbService {
      * Maximum levels of nesting MongoDB accepts in a document.
      */
     public static final int MAX_NESTING_DEPTH = 100;
+
+    // what the driver reports when MongoDB closes a connection without replying, for example at its connection limit
+    private static final String CLOSED_CONNECTION = "Prematurely reached end of stream";
+
+    static final String CLOSED_CONNECTION_HINT = "MongoDB closed the connection without replying. Likely causes: it has reached its connection limit "
+        + "(`net.maxIncomingConnections`), it requires TLS and the URI doesn't set `tls=true`, or it stopped or restarted. Check the MongoDB server log";
 
     /**
      * How an ObjectId is rendered in task output. HEX keeps the pre-existing bare hex string; EXTENDED_JSON
@@ -296,40 +303,21 @@ public abstract class MongoDbService {
         return new IllegalStateException("The %s failed %s, so %s. %s: %s".formatted(operation, cause, unknown, retry, errorMessage(e)), e);
     }
 
-    // what the driver reports when MongoDB closes a connection without replying, for example at its connection limit
-    private static final String CLOSED_CONNECTION = "Prematurely reached end of stream";
-
-    static final String CLOSED_CONNECTION_HINT = "MongoDB closed the connection without replying, which it does when it has reached its connection limit "
-        + "(`net.maxIncomingConnections`) or requires TLS and the URI doesn't set `tls=true`; check the MongoDB server log";
-
     /**
      * Whether MongoDB closed the connection without replying: either the operation's own connection, or the
      * monitoring connection, which a server selection timeout only reports in the cluster view of its message.
      */
     static boolean isClosedConnection(Throwable e) {
-        var cause = e;
-        for (var depth = 0; cause != null && depth < 10; depth++) {
-            if ((cause instanceof MongoSocketReadException || cause instanceof MongoTimeoutException)
-                && cause.getMessage() != null && cause.getMessage().contains(CLOSED_CONNECTION)) {
-                return true;
-            }
-            cause = cause.getCause();
-        }
-        return false;
+        return ExceptionUtils.getThrowableList(e).stream().anyMatch(cause ->
+            (cause instanceof MongoSocketReadException || cause instanceof MongoTimeoutException)
+                && cause.getMessage() != null && cause.getMessage().contains(CLOSED_CONNECTION)
+        );
     }
 
-    /**
-     * The error's message, preceded by the likely causes when MongoDB closed the connection without replying, since the
-     * driver's own message doesn't say why.
-     */
     static String errorMessage(Throwable e) {
-        return isClosedConnection(e) ? CLOSED_CONNECTION_HINT + ": " + e.getMessage() : e.getMessage();
+        return isClosedConnection(e) ? "%s: %s".formatted(CLOSED_CONNECTION_HINT, e.getMessage()) : e.getMessage();
     }
 
-    /**
-     * {@code e} with the likely causes in its message when MongoDB closed the connection without replying, keeping
-     * {@code e} as the cause; any other error is returned as is.
-     */
     static MongoException withClosedConnectionHint(MongoException e) {
         return isClosedConnection(e) ? new MongoException(errorMessage(e), e) : e;
     }

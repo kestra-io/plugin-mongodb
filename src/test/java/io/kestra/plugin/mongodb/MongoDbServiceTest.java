@@ -119,8 +119,8 @@ class MongoDbServiceTest {
         var e = MongoDbService.withClosedConnectionHint(closed);
 
         assertThat(e.getMessage(), is(
-            "MongoDB closed the connection without replying, which it does when it has reached its connection limit (`net.maxIncomingConnections`) "
-                + "or requires TLS and the URI doesn't set `tls=true`; check the MongoDB server log: Prematurely reached end of stream"
+            "MongoDB closed the connection without replying. Likely causes: it has reached its connection limit (`net.maxIncomingConnections`), "
+                + "it requires TLS and the URI doesn't set `tls=true`, or it stopped or restarted. Check the MongoDB server log: Prematurely reached end of stream"
         ));
         assertThat(e.getCause(), sameInstance(closed));
     }
