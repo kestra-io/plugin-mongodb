@@ -15,6 +15,8 @@ import java.util.function.Consumer;
 import org.bson.BsonDocument;
 import org.bson.BsonValue;
 import org.bson.conversions.Bson;
+import org.slf4j.Logger;
+import org.slf4j.helpers.NOPLogger;
 
 import com.mongodb.client.model.*;
 
@@ -46,6 +48,7 @@ import static io.kestra.core.utils.Rethrow.throwConsumer;
         Reads newline-delimited bulk operations from internal storage and executes MongoDB bulkWrite.
         Supports insertOne, updateOne, updateMany, replaceOne, deleteOne and deleteMany in the db.collection.bulkWrite() format (https://www.mongodb.com/docs/manual/reference/method/db.collection.bulkWrite/).
         insertOne also accepts the legacy flat form where the body is the document itself; a body whose only field is an object named `document` is read as the bulkWrite form.
+        A body with an object named `document` and other fields is stored as a flat document, with `document` as one of its fields, and logs a warning with its line number.
         Blank and whitespace-only lines are skipped.
         Delete, update and replace operations support `collation` and `hint`.
         Inherits chunking from AbstractLoad (default 1000 per bulk request).
@@ -108,7 +111,7 @@ public class Bulk extends AbstractLoad {
     @Override
     protected Flux<WriteModel<Bson>> source(RunContext runContext, InputStream inputStream) throws IOException {
         return Flux
-            .create(this.ndJSonReader(utf8Lines(inputStream)), FluxSink.OverflowStrategy.BUFFER);
+            .create(this.ndJSonReader(utf8Lines(inputStream), runContext.logger()), FluxSink.OverflowStrategy.BUFFER);
     }
 
     // Latin-1 keeps each byte as one char, so each line can be decoded as strict UTF-8 on its own
@@ -136,6 +139,10 @@ public class Bulk extends AbstractLoad {
     }
 
     public Consumer<FluxSink<WriteModel<Bson>>> ndJSonReader(BufferedReader input) throws IOException {
+        return this.ndJSonReader(input, NOPLogger.NOP_LOGGER);
+    }
+
+    public Consumer<FluxSink<WriteModel<Bson>>> ndJSonReader(BufferedReader input, Logger logger) throws IOException {
         return throwConsumer(s ->
         {
             String row;
@@ -167,7 +174,7 @@ public class Bulk extends AbstractLoad {
 
                     WriteModel<Bson> docWriteRequest = switch (operation.getKey()) {
                         case "insertOne" -> {
-                            var document = getInsertOneDocument(body);
+                            var document = getInsertOneDocument(body, lineNumber, logger);
                             MongoDbService.checkDepth(document, "The document");
                             yield new InsertOneModel<>(MongoDbService.withId(document));
                         }
@@ -279,9 +286,18 @@ public class Bulk extends AbstractLoad {
     }
 
     // unwrap the bulkWrite { document: ... } envelope; any other body stays as-is for the legacy flat syntax
-    private BsonDocument getInsertOneDocument(BsonDocument insertOne) {
+    private BsonDocument getInsertOneDocument(BsonDocument insertOne, long lineNumber, Logger logger) {
         if (insertOne.size() == 1 && insertOne.isDocument("document")) {
             return insertOne.getDocument("document");
+        }
+
+        if (insertOne.isDocument("document")) {
+            var extraKeys = insertOne.keySet().stream().filter(key -> !key.equals("document")).toList();
+            logger.warn(
+                "Line {}: insertOne has a `document` object next to other keys {}, so the whole body is stored as a flat document with `document` as a field. "
+                    + "Use {\"insertOne\": {\"document\": {...}}} to insert only the document, or the flat form without the nested `document`",
+                lineNumber, extraKeys
+            );
         }
 
         return insertOne;
