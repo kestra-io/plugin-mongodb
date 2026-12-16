@@ -29,6 +29,7 @@ import jakarta.inject.Inject;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.allOf;
+import static org.hamcrest.Matchers.anyOf;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.is;
@@ -51,12 +52,10 @@ class TlsConnectionTest {
     private static final String DATABASE = "ut_%s".formatted(IdUtils.create().toLowerCase(Locale.ROOT));
 
     @Container
-    private static final GenericContainer<?> MONGO = new GenericContainer<>(DockerImageName.parse("mongo:9.0"))
-        .withCopyToContainer(Transferable.of(SERVER.certificatePem() + SERVER.keyPem(), 0644), "/etc/mongo-tls/server.pem")
-        .withCopyToContainer(Transferable.of(CA.certificatePem(), 0644), "/etc/mongo-tls/ca.pem")
-        .withCommand("mongod", "--bind_ip_all", "--tlsMode", "requireTLS", "--tlsCertificateKeyFile", "/etc/mongo-tls/server.pem", "--tlsCAFile", "/etc/mongo-tls/ca.pem")
-        .withExposedPorts(27017)
-        .waitingFor(Wait.forLogMessage(".*Waiting for connections.*", 1));
+    private static final GenericContainer<?> MONGO = mongo(SERVER);
+
+    @Container
+    private static final GenericContainer<?> MONGO_OF_ANOTHER_HOST = mongo(TestCertificates.server(CA, List.of("mongo.example.com")));
 
     @Inject
     private RunContextFactory runContextFactory;
@@ -107,13 +106,13 @@ class TlsConnectionTest {
     }
 
     @Test
-    void failsWithoutTheCaCertificate() {
+    void failsWhenTheServerCertificateIsForAnotherHost() {
         var runContext = runContextFactory.of(Map.of());
-        var find = find(connection(uri("tls=true")).caCertificate(null).build(), "absent");
+        var find = find(connection(uri(MONGO_OF_ANOTHER_HOST, "")).build(), "absent");
 
         var error = assertThrows(Exception.class, () -> find.run(runContext));
 
-        assertThat(error.getMessage(), containsString("PKIX path building failed"));
+        assertThat(error.getMessage(), allOf(containsString("No subject alternative"), containsString(HOST)));
     }
 
     @Test
@@ -131,7 +130,11 @@ class TlsConnectionTest {
         var runContext = runContextFactory.of(Map.of());
         var find = find(connection(uri("")).clientCertificate(null).clientKey(null).build(), "absent");
 
-        assertThrows(Exception.class, () -> find.run(runContext));
+        var error = assertThrows(Exception.class, () -> find.run(runContext));
+
+        // a closed connection surfaces as a read or a write error, depending on timing
+        assertThat(error.getMessage(), anyOf(containsString("MongoSocketReadException"), containsString("MongoSocketWriteException")));
+        assertThat(MONGO.getLogs(), containsString("No SSL certificate provided by peer; connection rejected"));
     }
 
     @Test
@@ -141,7 +144,26 @@ class TlsConnectionTest {
 
         var warnings = warnings(runContext, () -> find.run(runContext));
 
-        assertThat(warnings, contains(allOf(containsString("tlsCAFile, tlsCertificateKeyFile"), containsString("`caCertificate`"), not(containsString(HOST)))));
+        assertThat(
+            warnings, contains(
+                allOf(
+                    containsString("remove them: tlsCAFile, tlsCertificateKeyFile."),
+                    containsString("`caCertificate` instead of `tlsCAFile`"),
+                    containsString("`clientCertificate` and `clientKey` instead of `tlsCertificateKeyFile`"),
+                    not(containsString(HOST))
+                )
+            )
+        );
+    }
+
+    @Test
+    void namesNoPropertyForAnIgnoredTlsOptionWithoutAReplacement() throws Exception {
+        var runContext = runContextFactory.of(Map.of());
+        var find = find(connection(uri("tlsDisableOCSPEndpointCheck=true")).build(), "absent");
+
+        var warnings = warnings(runContext, () -> find.run(runContext));
+
+        assertThat(warnings, contains(allOf(containsString("remove them: tlsDisableOCSPEndpointCheck."), not(containsString("Certificate`")))));
     }
 
     @Test
@@ -152,8 +174,21 @@ class TlsConnectionTest {
         assertThat(warnings(runContext, () -> find.run(runContext)), is(List.of()));
     }
 
+    private static GenericContainer<?> mongo(TestCertificates.Issued server) {
+        return new GenericContainer<>(DockerImageName.parse("mongo:9.0"))
+            .withCopyToContainer(Transferable.of(server.certificatePem() + server.keyPem(), 0644), "/etc/mongo-tls/server.pem")
+            .withCopyToContainer(Transferable.of(CA.certificatePem(), 0644), "/etc/mongo-tls/ca.pem")
+            .withCommand("mongod", "--bind_ip_all", "--tlsMode", "requireTLS", "--tlsCertificateKeyFile", "/etc/mongo-tls/server.pem", "--tlsCAFile", "/etc/mongo-tls/ca.pem")
+            .withExposedPorts(27017)
+            .waitingFor(Wait.forLogMessage(".*Waiting for connections.*", 1));
+    }
+
     private static String uri(String options) {
-        return "mongodb://%s:%d/?serverSelectionTimeoutMS=5000%s".formatted(HOST, MONGO.getMappedPort(27017), options.isEmpty() ? "" : "&" + options);
+        return uri(MONGO, options);
+    }
+
+    private static String uri(GenericContainer<?> mongo, String options) {
+        return "mongodb://%s:%d/?serverSelectionTimeoutMS=5000%s".formatted(HOST, mongo.getMappedPort(27017), options.isEmpty() ? "" : "&" + options);
     }
 
     private static MongoDbConnection.MongoDbConnectionBuilder<?, ?> connection(String uri) {

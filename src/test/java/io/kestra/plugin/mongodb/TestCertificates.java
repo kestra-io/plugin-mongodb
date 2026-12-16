@@ -62,7 +62,7 @@ final class TestCertificates {
     }
 
     static Issued ca(String name) {
-        var keyPair = rsaKeyPair();
+        var keyPair = keyPair("RSA", 2048);
         var subject = new X500Name("CN=" + name);
         return new Issued(
             keyPair,
@@ -88,6 +88,7 @@ final class TestCertificates {
             .toArray(GeneralName[]::new);
         return leaf(
             ca,
+            keyPair("RSA", 2048),
             "CN=" + hosts.getFirst(),
             KeyPurposeId.id_kp_serverAuth,
             new Extension(Extension.subjectAlternativeName, false, encoded(new GeneralNames(names)))
@@ -95,11 +96,14 @@ final class TestCertificates {
     }
 
     static Issued client(Issued ca, String name) {
-        return leaf(ca, "CN=" + name, KeyPurposeId.id_kp_clientAuth, null);
+        return leaf(ca, keyPair("RSA", 2048), "CN=" + name, KeyPurposeId.id_kp_clientAuth, null);
     }
 
-    private static Issued leaf(Issued ca, String subject, KeyPurposeId purpose, Extension extra) {
-        var keyPair = rsaKeyPair();
+    static Issued ecClient(Issued ca, String name) {
+        return leaf(ca, keyPair("EC", 256), "CN=" + name, KeyPurposeId.id_kp_clientAuth, null);
+    }
+
+    private static Issued leaf(Issued ca, KeyPair keyPair, String subject, KeyPurposeId purpose, Extension extra) {
         var extensions = new ArrayList<>(
             List.of(
                 new Extension(Extension.basicConstraints, true, encoded(new BasicConstraints(false))),
@@ -136,10 +140,10 @@ final class TestCertificates {
         }
     }
 
-    private static KeyPair rsaKeyPair() {
+    private static KeyPair keyPair(String algorithm, int size) {
         try {
-            var generator = KeyPairGenerator.getInstance("RSA");
-            generator.initialize(2048);
+            var generator = KeyPairGenerator.getInstance(algorithm);
+            generator.initialize(size);
             return generator.generateKeyPair();
         } catch (Exception e) {
             throw new IllegalStateException(e);

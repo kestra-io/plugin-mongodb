@@ -6,8 +6,11 @@ import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.KeyFactory;
 import java.security.KeyStore;
-import java.security.NoSuchAlgorithmException;
+import java.security.KeyStoreException;
 import java.security.PrivateKey;
+import java.security.PublicKey;
+import java.security.Signature;
+import java.security.SignatureException;
 import java.security.cert.Certificate;
 import java.security.cert.CertificateException;
 import java.security.cert.CertificateFactory;
@@ -52,15 +55,13 @@ final class MongoDbTls {
      * Returns the TLS options of {@code uri} that the driver drops, in the order they appear.
      */
     static List<String> ignoredUriOptions(String uri) {
-        // the user info can't hold an unescaped '@', and the options start at the first '?' after it
-        var hostsAndOptions = uri.substring(uri.lastIndexOf('@') + 1);
-        var optionsStart = hostsAndOptions.indexOf('?');
+        var optionsStart = uri.indexOf('?');
         if (optionsStart < 0) {
             return List.of();
         }
 
         var ignored = new LinkedHashSet<String>();
-        for (var option : hostsAndOptions.substring(optionsStart + 1).split("[&;]")) {
+        for (var option : uri.substring(optionsStart + 1).split("[&;]")) {
             var name = option.split("=", 2)[0].toLowerCase(Locale.ROOT);
             if (IGNORED_URI_OPTIONS.containsKey(name)) {
                 ignored.add(IGNORED_URI_OPTIONS.get(name));
@@ -93,10 +94,7 @@ final class MongoDbTls {
             );
             return sslContext;
         } catch (GeneralSecurityException e) {
-            throw new IllegalArgumentException(
-                "Could not set up TLS for the MongoDB connection: " + e.getMessage() + ". Check that `clientKey` is the private key of `clientCertificate`",
-                e
-            );
+            throw new IllegalArgumentException("Could not set up TLS for the MongoDB connection: %s".formatted(e.getMessage()), e);
         }
     }
 
@@ -115,13 +113,52 @@ final class MongoDbTls {
 
     private static KeyManager[] keyManagers(String clientCertificate, String clientKey) throws GeneralSecurityException {
         var chain = certificates("clientCertificate", clientCertificate);
+        var privateKey = privateKey(clientKey);
+        if (!isKeyPair(privateKey, chain.getFirst().getPublicKey())) {
+            throw new IllegalArgumentException(
+                "`clientKey` is not the private key of the first certificate in `clientCertificate`: use the key that certificate was issued for, and put the client certificate before its intermediate CA certificates"
+            );
+        }
 
         var keyStore = emptyKeyStore("PKCS12");
-        keyStore.setKeyEntry("client", privateKey(clientKey), KEY_PASSWORD, chain.toArray(Certificate[]::new));
+        try {
+            keyStore.setKeyEntry("client", privateKey, KEY_PASSWORD, chain.toArray(Certificate[]::new));
+        } catch (KeyStoreException e) {
+            throw new IllegalArgumentException(
+                "`clientCertificate` is not a valid chain: %s. Put the client certificate first, then its intermediate CA certificates, each one before the CA that signed it"
+                    .formatted(e.getMessage()),
+                e
+            );
+        }
 
         var keyManagerFactory = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
         keyManagerFactory.init(keyStore, KEY_PASSWORD);
         return keyManagerFactory.getKeyManagers();
+    }
+
+    /**
+     * Java loads a key that doesn't belong to the certificate, and only the server rejects it, so this checks the pair
+     * by signing with one and verifying with the other.
+     */
+    private static boolean isKeyPair(PrivateKey privateKey, PublicKey publicKey) throws GeneralSecurityException {
+        if (!privateKey.getAlgorithm().equals(publicKey.getAlgorithm())) {
+            return false;
+        }
+
+        var data = "kestra".getBytes(StandardCharsets.UTF_8);
+        var signature = Signature.getInstance("EC".equals(privateKey.getAlgorithm()) ? "SHA256withECDSA" : "SHA256withRSA");
+        signature.initSign(privateKey);
+        signature.update(data);
+        var signed = signature.sign();
+
+        signature.initVerify(publicKey);
+        signature.update(data);
+        try {
+            return signature.verify(signed);
+        } catch (SignatureException e) {
+            // keys of different sizes or curves
+            return false;
+        }
     }
 
     private static KeyStore emptyKeyStore(String type) throws GeneralSecurityException {
@@ -129,14 +166,17 @@ final class MongoDbTls {
         try {
             keyStore.load(null, null);
         } catch (IOException e) {
-            throw new IllegalStateException("Could not create an empty " + type + " key store", e);
+            throw new IllegalStateException("Could not create an empty %s key store".formatted(type), e);
         }
         return keyStore;
     }
 
     private static List<Certificate> certificates(String property, String pem) {
-        if (pem.isBlank()) {
-            throw new IllegalArgumentException("`%s` rendered to an empty string: check the secret or expression it's rendered from".formatted(property));
+        requireNotBlank(property, pem);
+        if (pem.contains("PRIVATE KEY-----")) {
+            throw new IllegalArgumentException(
+                "`%s` holds a private key: keep only its -----BEGIN CERTIFICATE----- blocks, and set the key of a client certificate in `clientKey`".formatted(property)
+            );
         }
 
         List<Certificate> certificates;
@@ -160,7 +200,14 @@ final class MongoDbTls {
         return certificates;
     }
 
-    private static PrivateKey privateKey(String pem) {
+    private static void requireNotBlank(String property, String value) {
+        if (value.isBlank()) {
+            throw new IllegalArgumentException("`%s` rendered to an empty string: check the secret or expression it's rendered from".formatted(property));
+        }
+    }
+
+    private static PrivateKey privateKey(String pem) throws GeneralSecurityException {
+        requireNotBlank("clientKey", pem);
         if (pem.contains("-----BEGIN ENCRYPTED PRIVATE KEY-----")) {
             throw new IllegalArgumentException(
                 "`clientKey` is encrypted: store it unencrypted in a secret, for example with `openssl pkcs8 -topk8 -nocrypt -in key.pem`"
@@ -178,16 +225,24 @@ final class MongoDbTls {
         try {
             encoded = Base64.getMimeDecoder().decode(matcher.group(1).strip());
         } catch (IllegalArgumentException e) {
-            throw new IllegalArgumentException("`clientKey` is not valid PEM: " + e.getMessage(), e);
+            throw new IllegalArgumentException("`clientKey` is not valid PEM: %s. Copy the whole key again".formatted(e.getMessage()), e);
         }
 
+        InvalidKeySpecException cause = null;
         for (var algorithm : List.of("RSA", "EC")) {
             try {
                 return KeyFactory.getInstance(algorithm).generatePrivate(new PKCS8EncodedKeySpec(encoded));
-            } catch (InvalidKeySpecException | NoSuchAlgorithmException e) {
-                // a key of another algorithm, try the next one
+            } catch (InvalidKeySpecException e) {
+                if (cause == null) {
+                    cause = e;
+                } else {
+                    cause.addSuppressed(e);
+                }
             }
         }
-        throw new IllegalArgumentException("`clientKey` is neither an RSA nor an EC private key: use the key the client certificate was issued for");
+        throw new IllegalArgumentException(
+            "`clientKey` is damaged, or is not an RSA or EC private key: copy the whole key again, and check that it's the key the client certificate was issued for",
+            cause
+        );
     }
 }

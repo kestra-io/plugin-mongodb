@@ -28,7 +28,7 @@ public class MongoDbConnection {
         description = """
             [URL format](https://docs.mongodb.com/manual/reference/connection-string/) like `mongodb://mongodb0.example.com:27017`.
 
-            A TLS connection trusts the certificates of the Kestra JVM trust store, unless `caCertificate` is set. The MongoDB Java driver ignores the `tlsCAFile`, `tlsCertificateKeyFile`, `tlsCertificateKeyFilePassword`, `tlsAllowInvalidCertificates`, `tlsDisableOCSPEndpointCheck` and `tlsDisableCertificateRevocationCheck` options, so the task or trigger logs a warning when the URI sets one of them: set `caCertificate`, `clientCertificate` and `clientKey` instead. `tlsInsecure=true` only turns off hostname verification, like `tlsAllowInvalidHostnames=true`."""
+            A TLS connection trusts the certificates of the Kestra JVM trust store, unless `caCertificate` is set. The MongoDB Java driver ignores the `tlsCAFile`, `tlsCertificateKeyFile`, `tlsCertificateKeyFilePassword`, `tlsAllowInvalidCertificates`, `tlsDisableOCSPEndpointCheck` and `tlsDisableCertificateRevocationCheck` options, so the task or trigger logs a warning when the URI sets one of them. Use `caCertificate` instead of `tlsCAFile`, and `clientCertificate` with `clientKey` instead of `tlsCertificateKeyFile`. The other options have no replacement. `tlsInsecure=true` only turns off hostname verification, like `tlsAllowInvalidHostnames=true`."""
     )
     @NotNull
     @PluginProperty(secret = true)
@@ -45,7 +45,11 @@ public class MongoDbConnection {
     @Schema(
         title = "Client certificate",
         description = """
-            PEM certificate that the connection presents to the MongoDB server, followed by its intermediate CA certificates if any, for X.509 authentication or a server that requires client certificates. Needs `clientKey`, and uses TLS. Use it with `clientKey` in place of the `tlsCertificateKeyFile` URI option, which the MongoDB Java driver ignores."""
+            PEM certificate that the connection presents to the MongoDB server, followed by its intermediate CA certificates if any, for X.509 authentication or a server that requires client certificates. Needs `clientKey`, and uses TLS.
+
+            Use it with `clientKey` in place of the `tlsCertificateKeyFile` URI option, which the MongoDB Java driver ignores. A `tlsCertificateKeyFile` file holds the certificate and the key together: set this property to its `-----BEGIN CERTIFICATE-----` blocks only, and `clientKey` to its private key.
+
+            To log in with the certificate (X.509 authentication), also add `authMechanism=MONGODB-X509` to `uri`."""
     )
     @PluginProperty(group = "connection")
     private Property<String> clientCertificate;
@@ -60,7 +64,7 @@ public class MongoDbConnection {
     private Property<String> clientKey;
 
     MongoClientSettings clientSettings(RunContext runContext) throws IllegalVariableEvaluationException {
-        var connectionString = new ConnectionString(runContext.render(uri).as(String.class).orElseThrow());
+        var connectionString = new ConnectionString(renderedUri(runContext));
         var builder = MongoClientSettings.builder().applyConnectionString(connectionString);
 
         var rCaCertificate = runContext.render(caCertificate).as(String.class).orElse(null);
@@ -87,11 +91,13 @@ public class MongoDbConnection {
      * server sessions can be recorded and later killed. This is the single place the client is built.
      */
     MongoClient client(RunContext runContext, CommandListener listener) throws IllegalVariableEvaluationException {
-        var ignoredOptions = MongoDbTls.ignoredUriOptions(runContext.render(uri).as(String.class).orElseThrow());
+        var ignoredOptions = MongoDbTls.ignoredUriOptions(renderedUri(runContext));
         if (!ignoredOptions.isEmpty()) {
             runContext.logger().warn(
-                "`uri` sets {}, which the MongoDB Java driver ignores: set `caCertificate` to trust the server's CA, and `clientCertificate` with `clientKey` to present a client certificate",
-                String.join(", ", ignoredOptions)
+                "The MongoDB Java driver ignores these options of `uri`, so remove them: {}.{}{}",
+                String.join(", ", ignoredOptions),
+                ignoredOptions.contains("tlsCAFile") ? " Use `caCertificate` instead of `tlsCAFile`." : "",
+                ignoredOptions.contains("tlsCertificateKeyFile") ? " Use `clientCertificate` and `clientKey` instead of `tlsCertificateKeyFile`." : ""
             );
         }
 
@@ -100,5 +106,10 @@ public class MongoDbConnection {
                 .addCommandListener(listener)
                 .build()
         );
+    }
+
+    private String renderedUri(RunContext runContext) throws IllegalVariableEvaluationException {
+        return runContext.render(uri).as(String.class)
+            .orElseThrow(() -> new IllegalArgumentException("`uri` is not set: set it to a MongoDB connection string, like `mongodb://host:27017`"));
     }
 }

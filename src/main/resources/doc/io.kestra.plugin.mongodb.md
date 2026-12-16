@@ -4,9 +4,9 @@ Connect to any MongoDB deployment — local, Atlas, or replica set — to query 
 
 ## Authentication
 
-Set the `uri` property to a MongoDB connection string (e.g., `mongodb://user:password@host:27017/dbname`). For Atlas, use the `mongodb+srv://` scheme. Store the full URI in a [secret](https://kestra.io/docs/concepts/secret) to avoid exposing credentials. `uri` is the only connection property. If the username and password are stored in separate secrets, build the URI from them, e.g. `mongodb://{{ secret('MONGO_USER') }}:{{ secret('MONGO_PASSWORD') }}@host:27017`, and [percent-encode](https://www.mongodb.com/docs/manual/reference/connection-string-formats/) reserved characters such as `@`, `:` or `/` in the stored values.
+Set the `uri` property to a MongoDB connection string (e.g., `mongodb://user:password@host:27017/dbname`). For Atlas, use the `mongodb+srv://` scheme. Store the full URI in a [secret](https://kestra.io/docs/concepts/secret) to avoid exposing credentials. The host, credentials and driver options all go in `uri`: there are no separate properties for them. If the username and password are stored in separate secrets, build the URI from them, e.g. `mongodb://{{ secret('MONGO_USER') }}:{{ secret('MONGO_PASSWORD') }}@host:27017`, and [percent-encode](https://www.mongodb.com/docs/manual/reference/connection-string-formats/) reserved characters such as `@`, `:` or `/` in the stored values.
 
-For a server whose TLS certificate comes from a private CA, set `caCertificate` to the PEM certificate of that CA. Add `clientCertificate` and `clientKey` when the server requires a client certificate or for X.509 authentication. The MongoDB Java driver ignores the `tlsCAFile` and `tlsCertificateKeyFile` URI options, so use these properties instead.
+For a server whose TLS certificate comes from a private CA, set `caCertificate` to the PEM certificate of that CA. Add `clientCertificate` and `clientKey` when the server requires a client certificate. To log in with that certificate (X.509 authentication), also add `authMechanism=MONGODB-X509` to `uri`. The MongoDB Java driver ignores the `tlsCAFile` and `tlsCertificateKeyFile` URI options, so use these properties instead. A `tlsCertificateKeyFile` file holds the certificate and the key together: put each in its own property.
 
 ## Common properties
 
