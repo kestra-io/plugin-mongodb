@@ -41,7 +41,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 /**
  * No container: a local socket stands in for a MongoDB that has reached its connection limit, which accepts each
  * connection and closes it without replying. The driver then only reports "Prematurely reached end of stream", inside
- * a server selection timeout, so every task and the trigger must name the likely causes.
+ * a server selection timeout (or, with tls=true, "Remote host terminated the handshake"), so every task and the trigger
+ * must name the likely causes.
  */
 @KestraTest
 class ClosedConnectionTest {
@@ -86,15 +87,23 @@ class ClosedConnectionTest {
     }
 
     private static MongoDbConnection connection() {
+        return connection("");
+    }
+
+    private static MongoDbConnection connection(String options) {
         return MongoDbConnection.builder()
-            .uri(Property.ofValue("mongodb://127.0.0.1:%d/?serverSelectionTimeoutMS=1500".formatted(server.getLocalPort())))
+            .uri(Property.ofValue("mongodb://127.0.0.1:%d/?serverSelectionTimeoutMS=1500%s".formatted(server.getLocalPort(), options)))
             .build();
     }
 
-    // the server selection timeout keeps its own message after the hint, and stays the cause
     private static void assertNamesTheLikelyCauses(Exception e) {
+        assertNamesTheLikelyCauses(e, "Prematurely reached end of stream");
+    }
+
+    // the server selection timeout keeps its own message after the hint, and stays the cause
+    private static void assertNamesTheLikelyCauses(Exception e, String driverError) {
         assertThat(e.getMessage(), startsWith(MongoDbService.CLOSED_CONNECTION_HINT + ": Timed out while waiting for a server"));
-        assertThat(e.getMessage(), containsString("Prematurely reached end of stream"));
+        assertThat(e.getMessage(), containsString(driverError));
         assertThat(e.getCause(), instanceOf(MongoTimeoutException.class));
     }
 
@@ -109,6 +118,20 @@ class ClosedConnectionTest {
             .build();
 
         assertNamesTheLikelyCauses(assertThrows(MongoException.class, () -> find.run(runContextFactory.of())));
+    }
+
+    // the server closes before the TLS handshake completes, so no certificate is needed
+    @Test
+    void findOverTls() {
+        var find = Find.builder()
+            .id(IdUtils.create())
+            .type(Find.class.getName())
+            .connection(connection("&tls=true"))
+            .database(Property.ofValue("test"))
+            .collection(Property.ofValue("docs"))
+            .build();
+
+        assertNamesTheLikelyCauses(assertThrows(MongoException.class, () -> find.run(runContextFactory.of())), "Remote host terminated the handshake");
     }
 
     @Test

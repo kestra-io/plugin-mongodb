@@ -10,6 +10,8 @@ import java.util.Map;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
+import javax.net.ssl.SSLHandshakeException;
+
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -45,8 +47,13 @@ public abstract class MongoDbService {
     // what the driver reports when MongoDB closes a connection without replying, for example at its connection limit
     private static final String CLOSED_CONNECTION = "Prematurely reached end of stream";
 
+    // the same over TLS (tls=true, the default for mongodb+srv), where the JDK reports the end of the stream during the handshake.
+    // A MongoDB with TLS disabled also closes the connection this way when it receives the handshake
+    private static final String CLOSED_TLS_HANDSHAKE = "Remote host terminated the handshake";
+
     static final String CLOSED_CONNECTION_HINT = "MongoDB closed the connection without replying. Likely causes: it has reached its connection limit "
-        + "(`net.maxIncomingConnections`), it requires TLS and the URI doesn't set `tls=true`, or it stopped or restarted. Check the MongoDB server log";
+        + "(`net.maxIncomingConnections`), it requires TLS and the URI doesn't set `tls=true`, the URI enables TLS (`tls=true` or `mongodb+srv`) "
+        + "and MongoDB has TLS disabled, or it stopped or restarted. Check the MongoDB server log";
 
     /**
      * How an ObjectId is rendered in task output. HEX keeps the pre-existing bare hex string; EXTENDED_JSON
@@ -309,9 +316,19 @@ public abstract class MongoDbService {
      */
     static boolean isClosedConnection(Throwable e) {
         return ExceptionUtils.getThrowableList(e).stream().anyMatch(cause ->
-            (cause instanceof MongoSocketReadException || cause instanceof MongoTimeoutException)
-                && cause.getMessage() != null && cause.getMessage().contains(CLOSED_CONNECTION)
-        );
+        {
+            var message = cause.getMessage();
+            if (message == null) {
+                return false;
+            }
+
+            if (cause instanceof MongoTimeoutException) {
+                return message.contains(CLOSED_CONNECTION) || message.contains(CLOSED_TLS_HANDSHAKE);
+            }
+
+            return cause instanceof MongoSocketReadException && message.contains(CLOSED_CONNECTION)
+                || cause instanceof SSLHandshakeException && message.contains(CLOSED_TLS_HANDSHAKE);
+        });
     }
 
     static String errorMessage(Throwable e) {
