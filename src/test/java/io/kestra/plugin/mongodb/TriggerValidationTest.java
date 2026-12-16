@@ -12,10 +12,7 @@ import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.is;
 
-/**
- * No container: Kestra runs these checks when the flow is saved, so a trigger missing one of these properties is
- * rejected there instead of failing on every poll.
- */
+// ModelValidator runs on flow save, so no MongoDB container is needed
 @KestraTest
 class TriggerValidationTest {
     @Inject

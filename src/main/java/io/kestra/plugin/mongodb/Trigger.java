@@ -121,21 +121,21 @@ public class Trigger extends AbstractTrigger implements PollingTriggerInterface,
         title = "MongoDB connection"
     )
     @NotNull
-    @PluginProperty(group = "connection")
+    @PluginProperty(group = "main")
     private MongoDbConnection connection;
 
     @Schema(
         title = "Database name"
     )
     @NotNull
-    @PluginProperty(group = "connection")
+    @PluginProperty(group = "main")
     private Property<String> database;
 
     @Schema(
         title = "Collection name"
     )
     @NotNull
-    @PluginProperty(group = "advanced")
+    @PluginProperty(group = "main")
     private Property<String> collection;
 
     @Schema(
