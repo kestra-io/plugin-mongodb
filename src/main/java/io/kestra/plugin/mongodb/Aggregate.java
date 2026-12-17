@@ -47,6 +47,7 @@ import static io.kestra.core.utils.Rethrow.throwConsumer;
     description = """
         Executes a MongoDB aggregation pipeline on a collection. Pipeline stages are rendered from Flow variables as BSON documents. Allows disk use by default, caps server execution at 60s and batches 1000 docs.
         Results are fetched into the outputs by default. Use `store: STORE` for large results, which writes them to internal storage.
+        A pipeline whose last stage is `$out` or `$merge` writes to its target collection on the server and is not read back: `rows`, `row` and `uri` stay empty and `size` is 0 whatever `store` is set to.
         """
 )
 @Plugin(
@@ -167,6 +168,7 @@ public class Aggregate extends AbstractTask implements RunnableTask<Aggregate.Ou
         description = """
             FETCH returns all rows in `rows`, FETCH_ONE a single row in `row`, NONE only the `size`, STORE writes an Ion file to internal storage. Defaults to FETCH.
             FETCH holds every row in memory and saves it in the execution. Use STORE for large results: Kestra rejects task results above `kestra.queue.message-protection.limit` (1 MiB by default since 2.0), and the task logs a warning when the rows pass 1 MiB.
+            Ignored when the pipeline ends with `$out` or `$merge`: nothing is read back from the target collection.
             """
     )
     @Builder.Default
@@ -209,10 +211,12 @@ public class Aggregate extends AbstractTask implements RunnableTask<Aggregate.Ou
             MongoCollection<BsonDocument> collection = this.collection(runContext, client, BsonDocument.class);
 
             List<Bson> pipelineStages = new ArrayList<>();
+            Map<String, Object> lastStage = null;
             if (this.pipeline != null) {
                 for (var stage : this.renderedStages(runContext)) {
                     var bsonStage = MongoDbService.toDocument(stage);
                     pipelineStages.add(bsonStage);
+                    lastStage = stage;
                     logger.debug("Pipeline stage: {}", bsonStage);
                 }
             }
@@ -240,32 +244,40 @@ public class Aggregate extends AbstractTask implements RunnableTask<Aggregate.Ou
                 .as(MongoDbService.ObjectIdFormat.class)
                 .orElse(MongoDbService.ObjectIdFormat.HEX);
 
-            switch (runContext.render(this.store).as(FetchType.class).orElse(FetchType.FETCH)) {
-                case FETCH:
-                    var fetch = this.fetch(aggregate, rObjectIdFormat, logger);
-                    outputBuilder
-                        .rows(fetch.getLeft())
-                        .size(fetch.getRight());
-                    break;
+            if (writesToCollection(lastStage)) {
+                // $out and $merge write server-side; iterating the result would make the driver read the whole
+                // target collection back, so run the pipeline with toCollection() and return no rows
+                aggregate.toCollection();
+                logger.info("Pipeline ends with {}: results were written to the target collection and not read back", lastStage.keySet().iterator().next());
+                outputBuilder.size(0L);
+            } else {
+                switch (runContext.render(this.store).as(FetchType.class).orElse(FetchType.FETCH)) {
+                    case FETCH:
+                        var fetch = this.fetch(aggregate, rObjectIdFormat, logger);
+                        outputBuilder
+                            .rows(fetch.getLeft())
+                            .size(fetch.getRight());
+                        break;
 
-                case FETCH_ONE:
-                    Object row = this.fetchOne(aggregate, rObjectIdFormat);
-                    outputBuilder
-                        .row(row)
-                        .size(row == null ? 0L : 1L);
-                    break;
+                    case FETCH_ONE:
+                        Object row = this.fetchOne(aggregate, rObjectIdFormat);
+                        outputBuilder
+                            .row(row)
+                            .size(row == null ? 0L : 1L);
+                        break;
 
-                case STORE:
-                    Pair<URI, Long> store = this.store(runContext, aggregate, rObjectIdFormat);
-                    outputBuilder
-                        .uri(store.getLeft())
-                        .size(store.getRight());
-                    break;
+                    case STORE:
+                        Pair<URI, Long> store = this.store(runContext, aggregate, rObjectIdFormat);
+                        outputBuilder
+                            .uri(store.getLeft())
+                            .size(store.getRight());
+                        break;
 
-                case NONE:
-                    // run the pipeline but return only the number of documents it produced
-                    outputBuilder.size(this.count(aggregate));
-                    break;
+                    case NONE:
+                        // run the pipeline but return only the number of documents it produced
+                        outputBuilder.size(this.count(aggregate));
+                        break;
+                }
             }
 
             Output output = outputBuilder.build();
@@ -280,6 +292,12 @@ public class Aggregate extends AbstractTask implements RunnableTask<Aggregate.Ou
 
             return output;
         }
+    }
+
+    static boolean writesToCollection(Map<String, ?> lastStage) {
+        return lastStage != null
+            && lastStage.size() == 1
+            && (lastStage.containsKey("$out") || lastStage.containsKey("$merge"));
     }
 
     private Pair<URI, Long> store(RunContext runContext, AggregateIterable<BsonDocument> documents, MongoDbService.ObjectIdFormat objectIdFormat) throws IOException {

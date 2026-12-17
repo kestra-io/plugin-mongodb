@@ -306,6 +306,113 @@ class AggregateTest extends MongoDbContainer {
         }
     }
 
+    @Test
+    void outWritesTargetWithoutReadingItBack() throws Exception {
+        String target = "aggregate_out_target";
+        try (MongoClient client = MongoClients.create(connectionUri)) {
+            client.getDatabase(DATABASE_NAME).getCollection(target).drop();
+        }
+
+        for (FetchType store : List.of(FetchType.FETCH, FetchType.FETCH_ONE, FetchType.STORE, FetchType.NONE)) {
+            RunContext runContext = runContextFactory.of(ImmutableMap.of());
+
+            Aggregate aggregate = Aggregate.builder()
+                .connection(MongoDbConnection.builder().uri(Property.ofValue(connectionUri)).build())
+                .database(Property.ofValue(DATABASE_NAME))
+                .collection(Property.ofValue(COLLECTION_NAME))
+                .pipeline(
+                    Property.ofValue(
+                        List.of(
+                            ImmutableMap.of("$match", ImmutableMap.of("category", "Fiction")),
+                            ImmutableMap.of("$out", target)
+                        )
+                    )
+                )
+                .store(Property.ofValue(store))
+                .build();
+
+            Aggregate.Output output = aggregate.run(runContext);
+
+            assertThat(store.name(), output.getRows(), is(nullValue()));
+            assertThat(store.name(), output.getRow(), is(nullValue()));
+            assertThat(store.name(), output.getUri(), is(nullValue()));
+            assertThat(store.name(), output.getSize(), is(0L));
+        }
+
+        try (MongoClient client = MongoClients.create(connectionUri)) {
+            assertThat(client.getDatabase(DATABASE_NAME).getCollection(target).countDocuments(), is(2L));
+        }
+    }
+
+    @Test
+    void outGivenAsJsonStringPipelineIsNotReadBack() throws Exception {
+        String target = "aggregate_out_json_target";
+        try (MongoClient client = MongoClients.create(connectionUri)) {
+            client.getDatabase(DATABASE_NAME).getCollection(target).drop();
+        }
+        var runContext = runContextFactory.of(
+            Map.of(
+                "stages", "[{\"$match\": {\"category\": \"Fiction\"}}, {\"$out\": \"" + target + "\"}]"
+            )
+        );
+
+        Aggregate aggregate = Aggregate.builder()
+            .connection(MongoDbConnection.builder().uri(Property.ofValue(connectionUri)).build())
+            .database(Property.ofValue(DATABASE_NAME))
+            .collection(Property.ofValue(COLLECTION_NAME))
+            .pipeline(Property.ofExpression("{{ stages }}"))
+            .build();
+
+        Aggregate.Output output = aggregate.run(runContext);
+
+        assertThat(output.getRows(), is(nullValue()));
+        assertThat(output.getSize(), is(0L));
+        try (MongoClient client = MongoClients.create(connectionUri)) {
+            assertThat(client.getDatabase(DATABASE_NAME).getCollection(target).countDocuments(), is(2L));
+        }
+    }
+
+    @Test
+    void mergeDoesNotReturnDocumentsAlreadyInTarget() throws Exception {
+        String target = "aggregate_merge_target";
+        try (MongoClient client = MongoClients.create(connectionUri)) {
+            MongoCollection<Document> collection = client.getDatabase(DATABASE_NAME).getCollection(target);
+            collection.drop();
+            collection.insertMany(
+                List.of(
+                    new Document("_id", 100).append("title", "Existing One"),
+                    new Document("_id", 101).append("title", "Existing Two")
+                )
+            );
+        }
+
+        RunContext runContext = runContextFactory.of(ImmutableMap.of());
+
+        Aggregate aggregate = Aggregate.builder()
+            .connection(MongoDbConnection.builder().uri(Property.ofValue(connectionUri)).build())
+            .database(Property.ofValue(DATABASE_NAME))
+            .collection(Property.ofValue(COLLECTION_NAME))
+            .pipeline(
+                Property.ofValue(
+                    List.of(
+                        ImmutableMap.of("$match", ImmutableMap.of("author", "Author A")),
+                        ImmutableMap.of("$merge", ImmutableMap.of("into", target))
+                    )
+                )
+            )
+            .build();
+
+        Aggregate.Output output = aggregate.run(runContext);
+
+        // before the fix this returned the 2 merged books plus the 2 documents already in the target
+        assertThat(output.getRows(), is(nullValue()));
+        assertThat(output.getSize(), is(0L));
+
+        try (MongoClient client = MongoClients.create(connectionUri)) {
+            assertThat(client.getDatabase(DATABASE_NAME).getCollection(target).countDocuments(), is(4L));
+        }
+    }
+
     @SuppressWarnings("unchecked")
     @Test
     void testComplexPipeline() throws Exception {
