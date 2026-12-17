@@ -3,6 +3,7 @@ package io.kestra.plugin.mongodb;
 import java.security.spec.InvalidKeySpecException;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.List;
 import java.util.Map;
 
 import org.junit.jupiter.api.Test;
@@ -189,13 +190,16 @@ class MongoDbTlsTest {
     @Test
     void certificatesFailWhenTheUriTurnsTlsOff() {
         var runContext = runContextFactory.of(Map.of());
-        var connection = MongoDbConnection.builder()
-            .uri(Property.ofValue("mongodb://localhost:27017/?tls=false"))
-            .caCertificate(Property.ofValue(CA.certificatePem()))
-            .build();
 
-        var error = assertThrows(IllegalArgumentException.class, () -> connection.clientSettings(runContext));
+        for (var option : List.of("tls=false", "ssl=false")) {
+            var connection = MongoDbConnection.builder()
+                .uri(Property.ofValue("mongodb://localhost:27017/?" + option))
+                .caCertificate(Property.ofValue(CA.certificatePem()))
+                .build();
 
-        assertThat(error.getMessage(), containsString("remove `tls=false` from `uri`"));
+            var error = assertThrows(IllegalArgumentException.class, () -> connection.clientSettings(runContext), option);
+
+            assertThat(option, error.getMessage(), containsString("remove `tls=false` or `ssl=false` from `uri`"));
+        }
     }
 }

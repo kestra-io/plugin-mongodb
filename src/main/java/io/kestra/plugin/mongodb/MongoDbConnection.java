@@ -76,7 +76,7 @@ public class MongoDbConnection {
 
         if (Boolean.FALSE.equals(connectionString.getSslEnabled())) {
             throw new IllegalArgumentException(
-                "`caCertificate`, `clientCertificate` and `clientKey` are for a TLS connection, but `uri` turns TLS off: remove `tls=false` from `uri`"
+                "`caCertificate`, `clientCertificate` and `clientKey` are for a TLS connection, but `uri` turns TLS off: remove `tls=false` or `ssl=false` from `uri`"
             );
         }
 
