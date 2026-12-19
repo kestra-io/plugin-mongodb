@@ -10,7 +10,6 @@ import java.util.concurrent.atomic.AtomicLong;
 
 import org.apache.commons.lang3.tuple.Pair;
 import org.bson.BsonDocument;
-import org.bson.conversions.Bson;
 import org.slf4j.Logger;
 
 import com.mongodb.client.AggregateIterable;
@@ -210,13 +209,11 @@ public class Aggregate extends AbstractTask implements RunnableTask<Aggregate.Ou
         try (MongoClient client = this.client(runContext)) {
             MongoCollection<BsonDocument> collection = this.collection(runContext, client, BsonDocument.class);
 
-            List<Bson> pipelineStages = new ArrayList<>();
-            Map<String, Object> lastStage = null;
+            List<BsonDocument> pipelineStages = new ArrayList<>();
             if (this.pipeline != null) {
                 for (var stage : this.renderedStages(runContext)) {
                     var bsonStage = MongoDbService.toDocument(stage);
                     pipelineStages.add(bsonStage);
-                    lastStage = stage;
                     logger.debug("Pipeline stage: {}", bsonStage);
                 }
             }
@@ -244,11 +241,10 @@ public class Aggregate extends AbstractTask implements RunnableTask<Aggregate.Ou
                 .as(MongoDbService.ObjectIdFormat.class)
                 .orElse(MongoDbService.ObjectIdFormat.HEX);
 
-            if (writesToCollection(lastStage)) {
-                // $out and $merge write server-side; iterating the result would make the driver read the whole
-                // target collection back, so run the pipeline with toCollection() and return no rows
+            if (writesToCollection(pipelineStages)) {
+                // iterating the result would make the driver read the whole target collection back
                 aggregate.toCollection();
-                logger.info("Pipeline ends with {}: results were written to the target collection and not read back", lastStage.keySet().iterator().next());
+                logger.info("Pipeline ends with {}: results were written to the target collection and not read back", pipelineStages.getLast().getFirstKey());
                 outputBuilder.size(0L);
             } else {
                 switch (runContext.render(this.store).as(FetchType.class).orElse(FetchType.FETCH)) {
@@ -294,10 +290,12 @@ public class Aggregate extends AbstractTask implements RunnableTask<Aggregate.Ou
         }
     }
 
-    static boolean writesToCollection(Map<String, ?> lastStage) {
-        return lastStage != null
-            && lastStage.size() == 1
-            && (lastStage.containsKey("$out") || lastStage.containsKey("$merge"));
+    private static boolean writesToCollection(List<BsonDocument> pipelineStages) {
+        if (pipelineStages.isEmpty()) {
+            return false;
+        }
+        var lastStage = pipelineStages.getLast();
+        return lastStage.containsKey("$out") || lastStage.containsKey("$merge");
     }
 
     private Pair<URI, Long> store(RunContext runContext, AggregateIterable<BsonDocument> documents, MongoDbService.ObjectIdFormat objectIdFormat) throws IOException {

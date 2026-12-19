@@ -308,75 +308,76 @@ class AggregateTest extends MongoDbContainer {
 
     @Test
     void outWritesTargetWithoutReadingItBack() throws Exception {
-        String target = "aggregate_out_target";
-        try (MongoClient client = MongoClients.create(connectionUri)) {
+        var target = "aggregate_out_target";
+        try (var client = MongoClients.create(connectionUri)) {
             client.getDatabase(DATABASE_NAME).getCollection(target).drop();
         }
 
-        for (FetchType store : List.of(FetchType.FETCH, FetchType.FETCH_ONE, FetchType.STORE, FetchType.NONE)) {
-            RunContext runContext = runContextFactory.of(ImmutableMap.of());
+        for (var store : List.of(FetchType.FETCH, FetchType.FETCH_ONE, FetchType.STORE, FetchType.NONE)) {
+            CapturingConnection.clear();
 
-            Aggregate aggregate = Aggregate.builder()
-                .connection(MongoDbConnection.builder().uri(Property.ofValue(connectionUri)).build())
+            var output = Aggregate.builder()
+                .connection(CapturingConnection.builder().uri(Property.ofValue(connectionUri)).build())
                 .database(Property.ofValue(DATABASE_NAME))
                 .collection(Property.ofValue(COLLECTION_NAME))
                 .pipeline(
                     Property.ofValue(
                         List.of(
-                            ImmutableMap.of("$match", ImmutableMap.of("category", "Fiction")),
-                            ImmutableMap.of("$out", target)
+                            Map.of("$match", Map.of("category", "Fiction")),
+                            Map.of("$out", target)
                         )
                     )
                 )
                 .store(Property.ofValue(store))
-                .build();
-
-            Aggregate.Output output = aggregate.run(runContext);
+                .build()
+                .run(runContextFactory.of());
 
             assertThat(store.name(), output.getRows(), is(nullValue()));
             assertThat(store.name(), output.getRow(), is(nullValue()));
             assertThat(store.name(), output.getUri(), is(nullValue()));
             assertThat(store.name(), output.getSize(), is(0L));
+            assertThat(store.name(), CapturingConnection.findCommands, is(empty()));
         }
 
-        try (MongoClient client = MongoClients.create(connectionUri)) {
+        try (var client = MongoClients.create(connectionUri)) {
             assertThat(client.getDatabase(DATABASE_NAME).getCollection(target).countDocuments(), is(2L));
         }
     }
 
     @Test
     void outGivenAsJsonStringPipelineIsNotReadBack() throws Exception {
-        String target = "aggregate_out_json_target";
-        try (MongoClient client = MongoClients.create(connectionUri)) {
+        var target = "aggregate_out_json_target";
+        try (var client = MongoClients.create(connectionUri)) {
             client.getDatabase(DATABASE_NAME).getCollection(target).drop();
         }
         var runContext = runContextFactory.of(
             Map.of(
-                "stages", "[{\"$match\": {\"category\": \"Fiction\"}}, {\"$out\": \"" + target + "\"}]"
+                "stages", "[{\"$match\": {\"category\": \"Fiction\"}}, {\"$out\": \"%s\"}]".formatted(target)
             )
         );
+        CapturingConnection.clear();
 
-        Aggregate aggregate = Aggregate.builder()
-            .connection(MongoDbConnection.builder().uri(Property.ofValue(connectionUri)).build())
+        var output = Aggregate.builder()
+            .connection(CapturingConnection.builder().uri(Property.ofValue(connectionUri)).build())
             .database(Property.ofValue(DATABASE_NAME))
             .collection(Property.ofValue(COLLECTION_NAME))
             .pipeline(Property.ofExpression("{{ stages }}"))
-            .build();
-
-        Aggregate.Output output = aggregate.run(runContext);
+            .build()
+            .run(runContext);
 
         assertThat(output.getRows(), is(nullValue()));
         assertThat(output.getSize(), is(0L));
-        try (MongoClient client = MongoClients.create(connectionUri)) {
+        assertThat(CapturingConnection.findCommands, is(empty()));
+        try (var client = MongoClients.create(connectionUri)) {
             assertThat(client.getDatabase(DATABASE_NAME).getCollection(target).countDocuments(), is(2L));
         }
     }
 
     @Test
     void mergeDoesNotReturnDocumentsAlreadyInTarget() throws Exception {
-        String target = "aggregate_merge_target";
-        try (MongoClient client = MongoClients.create(connectionUri)) {
-            MongoCollection<Document> collection = client.getDatabase(DATABASE_NAME).getCollection(target);
+        var target = "aggregate_merge_target";
+        try (var client = MongoClients.create(connectionUri)) {
+            var collection = client.getDatabase(DATABASE_NAME).getCollection(target);
             collection.drop();
             collection.insertMany(
                 List.of(
@@ -385,30 +386,28 @@ class AggregateTest extends MongoDbContainer {
                 )
             );
         }
+        CapturingConnection.clear();
 
-        RunContext runContext = runContextFactory.of(ImmutableMap.of());
-
-        Aggregate aggregate = Aggregate.builder()
-            .connection(MongoDbConnection.builder().uri(Property.ofValue(connectionUri)).build())
+        var output = Aggregate.builder()
+            .connection(CapturingConnection.builder().uri(Property.ofValue(connectionUri)).build())
             .database(Property.ofValue(DATABASE_NAME))
             .collection(Property.ofValue(COLLECTION_NAME))
             .pipeline(
                 Property.ofValue(
                     List.of(
-                        ImmutableMap.of("$match", ImmutableMap.of("author", "Author A")),
-                        ImmutableMap.of("$merge", ImmutableMap.of("into", target))
+                        Map.of("$match", Map.of("author", "Author A")),
+                        Map.of("$merge", Map.of("into", target))
                     )
                 )
             )
-            .build();
+            .build()
+            .run(runContextFactory.of());
 
-        Aggregate.Output output = aggregate.run(runContext);
-
-        // before the fix this returned the 2 merged books plus the 2 documents already in the target
         assertThat(output.getRows(), is(nullValue()));
         assertThat(output.getSize(), is(0L));
+        assertThat(CapturingConnection.findCommands, is(empty()));
 
-        try (MongoClient client = MongoClients.create(connectionUri)) {
+        try (var client = MongoClients.create(connectionUri)) {
             assertThat(client.getDatabase(DATABASE_NAME).getCollection(target).countDocuments(), is(4L));
         }
     }
@@ -627,7 +626,7 @@ class AggregateTest extends MongoDbContainer {
 
     // runs an aggregate with the given allowDiskUse and returns the value the driver actually put on the wire
     private boolean sentAllowDiskUse(boolean allowDiskUse) throws Exception {
-        CapturingConnection.aggregateCommands.clear();
+        CapturingConnection.clear();
         Aggregate.builder()
             .connection(CapturingConnection.builder().uri(Property.ofValue(connectionUri)).build())
             .database(Property.ofValue(DATABASE_NAME))
@@ -675,11 +674,17 @@ class AggregateTest extends MongoDbContainer {
         assertThat(output.getRows(), hasSize(4));
     }
 
-    // a connection that records every aggregate command the driver sends, so a test can assert what reached the server
+    // a connection that records every aggregate and find command the driver sends, so a test can assert what reached the server
     @SuperBuilder
     @NoArgsConstructor
     private static class CapturingConnection extends MongoDbConnection {
         static final List<BsonDocument> aggregateCommands = new CopyOnWriteArrayList<>();
+        static final List<BsonDocument> findCommands = new CopyOnWriteArrayList<>();
+
+        static void clear() {
+            aggregateCommands.clear();
+            findCommands.clear();
+        }
 
         @Override
         MongoClient client(RunContext runContext, CommandListener listener) throws IllegalVariableEvaluationException {
@@ -689,8 +694,11 @@ class AggregateTest extends MongoDbContainer {
                     .addCommandListener(new CommandListener() {
                         @Override
                         public void commandStarted(CommandStartedEvent event) {
-                            if ("aggregate".equals(event.getCommandName())) {
-                                aggregateCommands.add(event.getCommand().clone());
+                            switch (event.getCommandName()) {
+                                case "aggregate" -> aggregateCommands.add(event.getCommand().clone());
+                                case "find" -> findCommands.add(event.getCommand().clone());
+                                default -> {
+                                }
                             }
                         }
                     })
