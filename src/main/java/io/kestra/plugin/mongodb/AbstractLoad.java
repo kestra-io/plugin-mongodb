@@ -254,7 +254,7 @@ public abstract class AbstractLoad extends AbstractTask implements RunnableTask<
                 // no write result, for example after a network error or a failover
                 throw new WriteFailure(
                     "The chunk of " + records + " failed and MongoDB returned no result, so it's unknown which of its records were applied (" +
-                        count(this.applied) + " applied before it): " + e.getMessage(),
+                        count(this.applied) + " applied before it): " + MongoDbService.errorMessage(e),
                     e
                 );
             }

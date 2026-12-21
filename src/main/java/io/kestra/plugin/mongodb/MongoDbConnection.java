@@ -24,8 +24,9 @@ import lombok.experimental.SuperBuilder;
 public class MongoDbConnection {
     @Schema(
         title = "Connection string to MongoDB server",
-        description = "[URL format](https://docs.mongodb.com/manual/reference/connection-string/) " +
-            "like `mongodb://mongodb0.example.com:27017`"
+        description = """
+            [URL format](https://docs.mongodb.com/manual/reference/connection-string/) like `mongodb://mongodb0.example.com:27017`.
+            Each task run and each trigger poll opens its own client and closes it when done. The client keeps up to two monitoring connections to each server, plus one connection for each operation in progress, so a task on a standalone server uses up to three connections. When MongoDB has reached its connection limit (`net.maxIncomingConnections`), it closes new connections without replying, and the task fails with a message that says so."""
     )
     @NotNull
     @PluginProperty(secret = true)

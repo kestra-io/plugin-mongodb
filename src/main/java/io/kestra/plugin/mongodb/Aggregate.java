@@ -13,6 +13,7 @@ import org.bson.BsonDocument;
 import org.bson.conversions.Bson;
 import org.slf4j.Logger;
 
+import com.mongodb.MongoException;
 import com.mongodb.client.AggregateIterable;
 import com.mongodb.client.MongoClient;
 import com.mongodb.client.MongoCollection;
@@ -279,6 +280,8 @@ public class Aggregate extends AbstractTask implements RunnableTask<Aggregate.Ou
             );
 
             return output;
+        } catch (MongoException e) {
+            throw MongoDbService.withClosedConnectionHint(e);
         }
     }
 

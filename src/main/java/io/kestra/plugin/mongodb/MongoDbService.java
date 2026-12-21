@@ -10,6 +10,8 @@ import java.util.Map;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
+import javax.net.ssl.SSLHandshakeException;
+
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -19,8 +21,11 @@ import com.mongodb.MongoNotPrimaryException;
 import com.mongodb.MongoOperationTimeoutException;
 import com.mongodb.MongoSocketException;
 import com.mongodb.MongoSocketOpenException;
+import com.mongodb.MongoSocketReadException;
+import com.mongodb.MongoTimeoutException;
 import com.mongodb.MongoWriteConcernException;
 import com.mongodb.MongoWriteException;
+import org.apache.commons.lang3.exception.ExceptionUtils;
 import org.bson.BsonBinarySubType;
 import org.bson.BsonDocument;
 import org.bson.BsonObjectId;
@@ -38,6 +43,17 @@ public abstract class MongoDbService {
      * Maximum levels of nesting MongoDB accepts in a document.
      */
     public static final int MAX_NESTING_DEPTH = 100;
+
+    // what the driver reports when MongoDB closes a connection without replying, for example at its connection limit
+    private static final String CLOSED_CONNECTION = "Prematurely reached end of stream";
+
+    // the same over TLS (tls=true, the default for mongodb+srv), where the JDK reports the end of the stream during the handshake.
+    // A MongoDB with TLS disabled also closes the connection this way when it receives the handshake
+    private static final String CLOSED_TLS_HANDSHAKE = "Remote host terminated the handshake";
+
+    static final String CLOSED_CONNECTION_HINT = "MongoDB closed the connection without replying. Likely causes: it has reached its connection limit "
+        + "(`net.maxIncomingConnections`), it requires TLS and the URI doesn't set `tls=true`, the URI enables TLS (`tls=true` or `mongodb+srv`) "
+        + "and MongoDB has TLS disabled, or it stopped or restarted. Check the MongoDB server log";
 
     /**
      * How an ObjectId is rendered in task output. HEX keeps the pre-existing bare hex string; EXTENDED_JSON
@@ -291,7 +307,36 @@ public abstract class MongoDbService {
      * @param retry what the user should know before retrying
      */
     static IllegalStateException unknownWriteOutcomeError(Object operation, String cause, String unknown, String retry, MongoException e) {
-        return new IllegalStateException("The %s failed %s, so %s. %s: %s".formatted(operation, cause, unknown, retry, e.getMessage()), e);
+        return new IllegalStateException("The %s failed %s, so %s. %s: %s".formatted(operation, cause, unknown, retry, errorMessage(e)), e);
+    }
+
+    /**
+     * Whether MongoDB closed the connection without replying: either the operation's own connection, or the
+     * monitoring connection, which a server selection timeout only reports in the cluster view of its message.
+     */
+    static boolean isClosedConnection(Throwable e) {
+        return ExceptionUtils.getThrowableList(e).stream().anyMatch(cause ->
+        {
+            var message = cause.getMessage();
+            if (message == null) {
+                return false;
+            }
+
+            if (cause instanceof MongoTimeoutException) {
+                return message.contains(CLOSED_CONNECTION) || message.contains(CLOSED_TLS_HANDSHAKE);
+            }
+
+            return cause instanceof MongoSocketReadException && message.contains(CLOSED_CONNECTION)
+                || cause instanceof SSLHandshakeException && message.contains(CLOSED_TLS_HANDSHAKE);
+        });
+    }
+
+    static String errorMessage(Throwable e) {
+        return isClosedConnection(e) ? "%s: %s".formatted(CLOSED_CONNECTION_HINT, e.getMessage()) : e.getMessage();
+    }
+
+    static MongoException withClosedConnectionHint(MongoException e) {
+        return isClosedConnection(e) ? new MongoException(errorMessage(e), e) : e;
     }
 
     public static String toIdString(BsonValue id) {

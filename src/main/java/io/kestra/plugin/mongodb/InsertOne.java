@@ -129,7 +129,7 @@ public class InsertOne extends AbstractTask implements RunnableTask<InsertOne.Ou
             } catch (MongoException e) {
                 var cause = MongoDbService.unknownWriteOutcome(e, false);
                 if (cause == null) {
-                    throw e;
+                    throw MongoDbService.withClosedConnectionHint(e);
                 }
 
                 // no outputs or metrics: the insert may not have happened, so reporting the id as inserted would be wrong
