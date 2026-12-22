@@ -1,8 +1,11 @@
 package io.kestra.plugin.mongodb;
 
+import java.io.BufferedReader;
 import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.math.BigDecimal;
 import java.math.BigInteger;
+import java.nio.charset.StandardCharsets;
 import java.time.OffsetDateTime;
 import java.time.ZonedDateTime;
 import java.util.List;
@@ -20,7 +23,10 @@ import org.bson.conversions.Bson;
 import org.bson.types.Decimal128;
 import org.bson.types.ObjectId;
 
+import com.amazon.ion.system.IonSystemBuilder;
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.core.StreamReadConstraints;
+import com.fasterxml.jackson.databind.MappingIterator;
 import com.mongodb.client.model.InsertOneModel;
 import com.mongodb.client.model.WriteModel;
 
@@ -32,6 +38,8 @@ import io.kestra.core.models.executions.metrics.Counter;
 import io.kestra.core.models.property.Property;
 import io.kestra.core.runners.RunContext;
 import io.kestra.core.serializers.FileSerde;
+import io.kestra.core.serializers.JacksonMapper;
+import io.kestra.core.serializers.ion.IonFactory;
 
 import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.*;
@@ -103,6 +111,10 @@ public class Load extends AbstractLoad {
     private static final BigInteger DECIMAL128_MAX_INTEGER =
         BigInteger.TEN.pow(34).subtract(BigInteger.ONE).multiply(BigInteger.TEN.pow(6111));
 
+    // Jackson's defaults (1,000 nesting levels, 1,000 bytes per number) fail before the checks below can name the record
+    // and field: Decimal128's largest integer takes 2,552 bytes. Both stay bounded to protect against oversized input.
+    private static final IonFactory ION_FACTORY = ionFactory(20_000, 10_000);
+
     private static final Pattern PATH_SEGMENT = Pattern.compile("[^.\\[]+|\\[\\d+]");
     private static final int KEPT_PATH_SEGMENTS = 3;
 
@@ -136,7 +148,14 @@ public class Load extends AbstractLoad {
         var rRemoveIdKey = runContext.render(this.removeIdKey).as(Boolean.class).orElse(true);
         var missingIdCount = new AtomicLong();
 
-        return FileSerde.readAll(inputStream)
+        var reader = new BufferedReader(new InputStreamReader(inputStream, StandardCharsets.UTF_8), FileSerde.BUFFER_SIZE);
+
+        // core's Ion mapper can't be copied to change its limits, so its reader gets another factory
+        var ionReader = JacksonMapper.ofIon().reader().with(ION_FACTORY).forType(Object.class);
+        // readValues(Reader) would unwrap a root array into records: passing the parser keeps the array as one record
+        MappingIterator<Object> records = ionReader.readValues(ionReader.createParser(reader));
+
+        return FileSerde.readAll(records)
             .<WriteModel<Bson>>map(throwFunction(o ->
             {
                 var record = recordNumber.incrementAndGet();
@@ -180,6 +199,17 @@ public class Load extends AbstractLoad {
                     );
                 }
             });
+    }
+
+    private static IonFactory ionFactory(int maxNestingDepth, int maxNumberLength) {
+        var factory = new IonFactory(IonSystemBuilder.standard().build());
+        factory.setStreamReadConstraints(
+            StreamReadConstraints.builder()
+                .maxNestingDepth(maxNestingDepth)
+                .maxNumberLength(maxNumberLength)
+                .build()
+        );
+        return factory;
     }
 
     private static String describe(Object value) {
