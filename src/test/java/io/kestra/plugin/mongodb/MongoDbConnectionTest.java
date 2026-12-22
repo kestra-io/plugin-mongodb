@@ -14,11 +14,11 @@ import static org.hamcrest.Matchers.contains;
  */
 class MongoDbConnectionTest {
     @Test
-    void uriIsTheOnlyProperty() {
+    void uriAndTlsCertificatesAreTheOnlyProperties() {
         var mapper = JacksonMapper.ofJson();
         var description = mapper.getDeserializationConfig().introspect(mapper.constructType(MongoDbConnection.class));
 
         // Jackson reads any one-argument method whose name starts with "set" as a property setter
-        assertThat(description.findProperties().stream().map(BeanPropertyDefinition::getName).toList(), contains("uri"));
+        assertThat(description.findProperties().stream().map(BeanPropertyDefinition::getName).toList(), contains("uri", "caCertificate", "clientCertificate", "clientKey"));
     }
 }

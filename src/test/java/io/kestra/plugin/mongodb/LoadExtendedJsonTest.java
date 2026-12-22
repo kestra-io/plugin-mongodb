@@ -440,6 +440,13 @@ class LoadExtendedJsonTest {
     }
 
     @Test
+    void shouldRejectIntegerBeyondTheReadLimit() {
+        var e = assertThrows(Exception.class, () -> encode(Map.of("amount", BigInteger.TEN.pow(30_000))));
+
+        assertThat(e.getMessage(), containsString("Number value length"));
+    }
+
+    @Test
     void shouldEncodeOffsetDateTimeInsideNestedMap() throws Exception {
         var encoded = encode(Map.of("nested", Map.of("createdAt", OffsetDateTime.parse("2024-01-01T10:00:00+02:00"))));
 
