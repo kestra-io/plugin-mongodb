@@ -1,5 +1,6 @@
 package io.kestra.plugin.mongodb;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -21,9 +22,12 @@ import io.kestra.core.models.property.Property;
 import io.kestra.core.utils.IdUtils;
 
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.is;
+import static org.hamcrest.Matchers.nullValue;
 import static org.hamcrest.Matchers.sameInstance;
+import static org.hamcrest.Matchers.startsWith;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class UpdateTest extends MongoDbContainer {
@@ -113,6 +117,194 @@ class UpdateTest extends MongoDbContainer {
             .build();
 
         assertThrows(MongoWriteException.class, () -> task.run(runContextFactory.of()));
+    }
+
+    @Test
+    void upsertInsertsTheDocumentWhenNoneMatches() throws Exception {
+        var database = newDatabase();
+
+        var output = options(database, "counters")
+            .filter(Map.of("_id", "2026-12-22"))
+            .document(Map.of("$inc", Map.of("runs", 1)))
+            .upsert(Property.ofValue(true))
+            .build()
+            .run(runContextFactory.of());
+
+        assertThat(output.getMatchedCount(), is(0L));
+        assertThat(output.getUpsertedId(), is("2026-12-22"));
+        assertThat(documents(database, "counters"), is(List.of(new Document("_id", "2026-12-22").append("runs", 1))));
+    }
+
+    @Test
+    void withoutUpsertNoDocumentIsInserted() throws Exception {
+        var database = newDatabase();
+
+        var output = options(database, "counters")
+            .filter(Map.of("_id", "2026-12-22"))
+            .document(Map.of("$inc", Map.of("runs", 1)))
+            .build()
+            .run(runContextFactory.of());
+
+        assertThat(output.getMatchedCount(), is(0L));
+        assertThat(output.getUpsertedId(), nullValue());
+        assertThat(documents(database, "counters"), empty());
+    }
+
+    @Test
+    void replaceOneWithUpsertInsertsTheDocument() throws Exception {
+        var database = newDatabase();
+
+        var output = options(database, "users")
+            .operation(Property.ofValue(Update.Operation.REPLACE_ONE))
+            .filter(Map.of("_id", 7))
+            .document(Map.of("name", "Bob"))
+            .upsert(Property.ofExpression("{{ upsert }}"))
+            .build()
+            .run(runContextFactory.of(Map.of("upsert", true)));
+
+        assertThat(output.getUpsertedId(), is("7"));
+        assertThat(documents(database, "users"), is(List.of(new Document("_id", 7).append("name", "Bob"))));
+    }
+
+    @Test
+    void arrayFiltersUpdateOnlyTheMatchingElements() throws Exception {
+        var database = seedOrders();
+
+        var output = options(database, "orders")
+            .filter(Map.of("_id", 1))
+            .document("{\"$set\": {\"items.$[i].qty\": 0}}")
+            .arrayFilters(List.of(Map.of("i.sku", "a")))
+            .build()
+            .run(runContextFactory.of());
+
+        assertThat(output.getModifiedCount(), is(1L));
+        assertThat(quantities(database), is(List.of(0, 3)));
+    }
+
+    @Test
+    void arrayFiltersAsAJsonStringAreRendered() throws Exception {
+        var database = seedOrders();
+
+        options(database, "orders")
+            .operation(Property.ofValue(Update.Operation.UPDATE_MANY))
+            .filter(Map.of("_id", 1))
+            .document("{\"$set\": {\"items.$[i].qty\": 0}}")
+            .arrayFilters("[{\"i.sku\": \"{{ sku }}\"}]")
+            .build()
+            .run(runContextFactory.of(Map.of("sku", "b")));
+
+        assertThat(quantities(database), is(List.of(5, 0)));
+    }
+
+    @Test
+    void arrayFiltersWithReplaceOneFail() {
+        var database = seedOrders();
+
+        var task = options(database, "orders")
+            .operation(Property.ofValue(Update.Operation.REPLACE_ONE))
+            .filter(Map.of("_id", 1))
+            .document(Map.of("items", List.of()))
+            .arrayFilters(List.of(Map.of("i.sku", "a")))
+            .build();
+
+        var e = assertThrows(IllegalArgumentException.class, () -> task.run(runContextFactory.of()));
+        assertThat(e.getMessage(), startsWith("`arrayFilters` can't be used with REPLACE_ONE"));
+        assertThat(quantities(database), is(List.of(5, 3)));
+    }
+
+    @Test
+    void arrayFiltersThatAreNotObjectsFail() {
+        var task = options(newDatabase(), "orders")
+            .filter(Map.of("_id", 1))
+            .document("{\"$set\": {\"items.$[i].qty\": 0}}")
+            .arrayFilters("[1]")
+            .build();
+
+        var e = assertThrows(IllegalArgumentException.class, () -> task.run(runContextFactory.of()));
+        assertThat(e.getMessage(), is("`arrayFilters` must only hold JSON objects, but holds a int32"));
+    }
+
+    @Test
+    void collationMatchesRegardlessOfCase() throws Exception {
+        var database = newDatabase();
+        try (var client = getMongoClient()) {
+            client.getDatabase(database).getCollection("users").insertOne(new Document("_id", 1).append("email", "Alice@Example.com"));
+        }
+
+        var output = options(database, "users")
+            .filter(Map.of("email", "alice@example.com"))
+            .document(Map.of("$set", Map.of("active", false)))
+            .collation(Map.of("locale", "en", "strength", 2))
+            .build()
+            .run(runContextFactory.of());
+
+        assertThat(output.getModifiedCount(), is(1L));
+    }
+
+    @Test
+    void hintUsesTheNamedIndexOrKeyPattern() throws Exception {
+        var database = newDatabase();
+        try (var client = getMongoClient()) {
+            var collection = client.getDatabase(database).getCollection("users");
+            collection.createIndex(Indexes.ascending("email"));
+            collection.insertOne(new Document("_id", 1).append("email", "a@example.com"));
+        }
+
+        for (Object hint : List.of("email_1", "{\"email\": 1}", Map.of("email", 1))) {
+            var output = options(database, "users")
+                .filter(Map.of("email", "a@example.com"))
+                .document(Map.of("$inc", Map.of("n", 1)))
+                .hint(hint)
+                .build()
+                .run(runContextFactory.of());
+
+            assertThat(output.getModifiedCount(), is(1L));
+        }
+    }
+
+    @Test
+    void hintNamingAMissingIndexFails() {
+        var database = seedOrders();
+
+        var task = options(database, "orders")
+            .filter(Map.of("_id", 1))
+            .document(Map.of("$set", Map.of("done", true)))
+            .hint("missing_1")
+            .build();
+
+        var e = assertThrows(MongoException.class, () -> task.run(runContextFactory.of()));
+        assertThat(e.getMessage(), containsString("hint provided does not correspond to an existing index"));
+    }
+
+    private Update.UpdateBuilder<?, ?> options(String database, String collection) {
+        return Update.builder()
+            .connection(MongoDbConnection.builder().uri(Property.ofValue(connectionUri)).build())
+            .database(Property.ofValue(database))
+            .collection(Property.ofValue(collection));
+    }
+
+    private String seedOrders() {
+        var database = newDatabase();
+        try (var client = getMongoClient()) {
+            client.getDatabase(database).getCollection("orders").insertOne(new Document("_id", 1).append("items", List.of(
+                new Document("sku", "a").append("qty", 5),
+                new Document("sku", "b").append("qty", 3)
+            )));
+        }
+        return database;
+    }
+
+    private List<Integer> quantities(String database) {
+        try (var client = getMongoClient()) {
+            var order = client.getDatabase(database).getCollection("orders").find(new Document("_id", 1)).first();
+            return order.getList("items", Document.class).stream().map(item -> item.getInteger("qty")).toList();
+        }
+    }
+
+    private List<Document> documents(String database, String collection) {
+        try (var client = getMongoClient()) {
+            return client.getDatabase(database).getCollection(collection).find().into(new ArrayList<>());
+        }
     }
 
     private Update update(String database, Update.Operation operation) {

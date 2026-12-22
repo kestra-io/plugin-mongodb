@@ -3,10 +3,13 @@ package io.kestra.plugin.mongodb;
 import java.io.IOException;
 import java.time.Instant;
 import java.util.AbstractMap;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.function.Consumer;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
@@ -21,11 +24,19 @@ import com.mongodb.MongoSocketException;
 import com.mongodb.MongoSocketOpenException;
 import com.mongodb.MongoWriteConcernException;
 import com.mongodb.MongoWriteException;
+import com.mongodb.client.model.Collation;
+import com.mongodb.client.model.CollationAlternate;
+import com.mongodb.client.model.CollationCaseFirst;
+import com.mongodb.client.model.CollationMaxVariable;
+import com.mongodb.client.model.CollationStrength;
+import org.bson.BsonArray;
 import org.bson.BsonBinarySubType;
 import org.bson.BsonDocument;
 import org.bson.BsonObjectId;
+import org.bson.BsonString;
 import org.bson.BsonType;
 import org.bson.BsonValue;
+import org.bson.conversions.Bson;
 import org.bson.json.JsonReader;
 import org.bson.types.Decimal128;
 
@@ -240,6 +251,121 @@ public abstract class MongoDbService {
         }
 
         return document;
+    }
+
+    /**
+     * Renders a list of documents property: a list of maps, or a string holding a JSON array of objects, which
+     * fails with the property's name when it isn't one.
+     *
+     * @param property the property's name, such as "arrayFilters", used in the error
+     */
+    @SuppressWarnings("unchecked")
+    public static List<Bson> toDocumentList(RunContext runContext, String property, Object value) throws IllegalVariableEvaluationException, IOException {
+        if (value instanceof String) {
+            var json = runContext.render((String) value);
+            if (json.isBlank()) {
+                throw new IllegalArgumentException("`" + property + "` rendered to an empty string, which isn't a JSON array: check the expression it's rendered from");
+            }
+
+            BsonArray array;
+            try {
+                checkNestingDepth(json, MAX_NESTING_DEPTH);
+                array = BsonArray.parse(json);
+            } catch (NestingTooDeepException e) {
+                throw e;
+            } catch (RuntimeException e) {
+                throw new IllegalArgumentException("`" + property + "` is not a valid JSON array of objects: " + e.getMessage());
+            }
+
+            var documents = new ArrayList<Bson>();
+            for (var element : array) {
+                if (!element.isDocument()) {
+                    throw new IllegalArgumentException("`" + property + "` must only hold JSON objects, but holds a " + element.getBsonType().name().toLowerCase(Locale.ROOT));
+                }
+                documents.add(element.asDocument());
+            }
+            return documents;
+        } else if (value instanceof List<?> list) {
+            var documents = new ArrayList<Bson>();
+            for (var element : list) {
+                if (!(element instanceof Map)) {
+                    throw new IllegalArgumentException("`" + property + "` must be a list of maps, but holds " + (element == null ? "null" : "a " + element.getClass().getSimpleName()));
+                }
+                documents.add(toDocument(runContext.render((Map<String, Object>) element)));
+            }
+            return documents;
+        } else if (value == null) {
+            return null;
+        } else {
+            throw new IllegalVariableEvaluationException("Invalid value type '" + value.getClass() + "'");
+        }
+    }
+
+    /**
+     * Renders an index hint property: an index name, or a key pattern as a map or as a string holding a JSON object.
+     * Returns null when the property isn't set.
+     */
+    @SuppressWarnings("unchecked")
+    public static BsonValue toHint(RunContext runContext, String property, Object value) throws IllegalVariableEvaluationException, IOException {
+        if (value instanceof String) {
+            var rendered = runContext.render((String) value).trim();
+            if (rendered.isEmpty()) {
+                throw new IllegalArgumentException("`" + property + "` rendered to an empty string: set an index name or a key pattern");
+            }
+            return rendered.startsWith("{") ? parseProperty(property, rendered) : new BsonString(rendered);
+        } else if (value instanceof Map) {
+            return toDocument(runContext.render((Map<String, Object>) value));
+        } else if (value == null) {
+            return null;
+        } else {
+            throw new IllegalVariableEvaluationException("Invalid value type '" + value.getClass() + "'");
+        }
+    }
+
+    /**
+     * Passes a hint to the driver's options: a string as an index name, a document as a key pattern. Does nothing
+     * when the hint is null.
+     */
+    static void applyHint(BsonValue value, Consumer<String> hintString, Consumer<Bson> hint) {
+        if (value == null) {
+            return;
+        }
+
+        if (value.isString()) {
+            hintString.accept(value.asString().getValue());
+        } else if (value.isDocument()) {
+            hint.accept(value.asDocument());
+        } else {
+            throw new IllegalArgumentException("hint must be an index name or a key pattern document");
+        }
+    }
+
+    /**
+     * Reads a collation document, such as {"locale": "en", "strength": 2}. Unknown fields are ignored.
+     */
+    static Collation collation(BsonDocument document) {
+        Collation.Builder builder = Collation.builder();
+
+        Map<String, Consumer<BsonValue>> collationOptions = Map.of(
+            "locale", value -> builder.locale(value.asString().getValue()),
+            "caseLevel", value -> builder.caseLevel(value.asBoolean().getValue()),
+            "caseFirst", value -> builder.collationCaseFirst(CollationCaseFirst.fromString(value.asString().getValue())),
+            "strength", value -> builder.collationStrength(CollationStrength.fromInt(value.asInt32().getValue())),
+            "numericOrdering", value -> builder.numericOrdering(value.asBoolean().getValue()),
+            "alternate", value -> builder.collationAlternate(CollationAlternate.fromString(value.asString().getValue())),
+            "maxVariable", value -> builder.collationMaxVariable(CollationMaxVariable.fromString(value.asString().getValue())),
+            "normalization", value -> builder.normalization(value.asBoolean().getValue()),
+            "backwards", value -> builder.backwards(value.asBoolean().getValue())
+        );
+
+        document.forEach((key, value) ->
+        {
+            if (collationOptions.containsKey(key)) {
+                collationOptions.get(key).accept(value);
+            }
+        });
+
+        return builder.build();
     }
 
     static List<Map<String, Object>> readMapList(String json) throws IOException {

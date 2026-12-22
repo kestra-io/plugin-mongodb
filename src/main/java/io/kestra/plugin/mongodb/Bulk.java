@@ -8,12 +8,10 @@ import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
-import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
 
 import org.bson.BsonDocument;
-import org.bson.BsonValue;
 import org.bson.conversions.Bson;
 import org.slf4j.Logger;
 import org.slf4j.helpers.NOPLogger;
@@ -315,7 +313,7 @@ public class Bulk extends AbstractLoad {
         }
 
         if (document.containsKey("collation") && document.get("collation").isDocument()) {
-            options.collation(getCollation(document.get("collation").asDocument()));
+            options.collation(MongoDbService.collation(document.get("collation").asDocument()));
         }
 
         applyHint(document, options::hintString, options::hint);
@@ -335,7 +333,7 @@ public class Bulk extends AbstractLoad {
         }
 
         if (document.containsKey("collation") && document.get("collation").isDocument()) {
-            options.collation(getCollation(document.get("collation").asDocument()));
+            options.collation(MongoDbService.collation(document.get("collation").asDocument()));
         }
 
         applyHint(document, options::hintString, options::hint);
@@ -357,7 +355,7 @@ public class Bulk extends AbstractLoad {
         var options = new DeleteOptions();
 
         if (document.containsKey("collation") && document.get("collation").isDocument()) {
-            options.collation(getCollation(document.get("collation").asDocument()));
+            options.collation(MongoDbService.collation(document.get("collation").asDocument()));
         }
 
         applyHint(document, options::hintString, options::hint);
@@ -367,40 +365,8 @@ public class Bulk extends AbstractLoad {
 
     private static void applyHint(BsonDocument document, Consumer<String> hintString, Consumer<Bson> hint) {
         if (document.containsKey("hint")) {
-            var value = document.get("hint");
-            if (value.isString()) {
-                hintString.accept(value.asString().getValue());
-            } else if (value.isDocument()) {
-                hint.accept(value.asDocument());
-            } else {
-                throw new IllegalArgumentException("hint must be an index name or a key pattern document");
-            }
+            MongoDbService.applyHint(document.get("hint"), hintString, hint);
         }
-    }
-
-    private Collation getCollation(BsonDocument document) {
-        Collation.Builder builder = Collation.builder();
-
-        Map<String, Consumer<BsonValue>> collationOptions = Map.of(
-            "locale", value -> builder.locale(value.asString().getValue()),
-            "caseLevel", value -> builder.caseLevel(value.asBoolean().getValue()),
-            "caseFirst", value -> builder.collationCaseFirst(CollationCaseFirst.fromString(value.asString().getValue())),
-            "strength", value -> builder.collationStrength(CollationStrength.fromInt(value.asInt32().getValue())),
-            "numericOrdering", value -> builder.numericOrdering(value.asBoolean().getValue()),
-            "alternate", value -> builder.collationAlternate(CollationAlternate.fromString(value.asString().getValue())),
-            "maxVariable", value -> builder.collationMaxVariable(CollationMaxVariable.fromString(value.asString().getValue())),
-            "normalization", value -> builder.normalization(value.asBoolean().getValue()),
-            "backwards", value -> builder.backwards(value.asBoolean().getValue())
-        );
-
-        document.forEach((key, value) ->
-        {
-            if (collationOptions.containsKey(key)) {
-                collationOptions.get(key).accept(value);
-            }
-        });
-
-        return builder.build();
     }
 
 }

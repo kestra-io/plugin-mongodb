@@ -13,6 +13,7 @@ import com.mongodb.MongoSocketReadException;
 import com.mongodb.MongoTimeoutException;
 import com.mongodb.ServerAddress;
 import com.mongodb.client.MongoClient;
+import com.mongodb.client.model.Indexes;
 
 import io.kestra.core.models.property.Property;
 import io.kestra.core.utils.IdUtils;
@@ -135,6 +136,82 @@ class DeleteTest extends MongoDbContainer {
             var e = assertThrows(MongoException.class, () -> failingDelete(failure, Delete.Operation.DELETE_MANY).run(runContextFactory.of(Map.of())));
 
             assertThat(e, sameInstance(failure));
+        }
+    }
+
+    @Test
+    void collationDeletesRegardlessOfCase() throws Exception {
+        var database = seedUsers();
+
+        var output = delete(database)
+            .collection(Property.ofValue("users"))
+            .filter(Map.of("email", "alice@example.com"))
+            .collation("{\"locale\": \"{{ locale }}\", \"strength\": 2}")
+            .build()
+            .run(runContextFactory.of(Map.of("locale", "en")));
+
+        assertThat(output.getDeletedCount(), is(1L));
+        assertThat(countUsers(database), is(0L));
+    }
+
+    @Test
+    void withoutCollationTheCaseMustMatch() throws Exception {
+        var database = seedUsers();
+
+        var output = delete(database)
+            .collection(Property.ofValue("users"))
+            .filter(Map.of("email", "alice@example.com"))
+            .build()
+            .run(runContextFactory.of(Map.of()));
+
+        assertThat(output.getDeletedCount(), is(0L));
+        assertThat(countUsers(database), is(1L));
+    }
+
+    @Test
+    void hintUsesTheIndexOnDeleteMany() throws Exception {
+        var database = seed();
+        try (MongoClient client = getMongoClient()) {
+            client.getDatabase(database).getCollection("delete").createIndex(Indexes.ascending("status"));
+        }
+
+        var output = delete(database)
+            .operation(Property.ofValue(Delete.Operation.DELETE_MANY))
+            .filter(Map.of("status", "old"))
+            .hint(Map.of("status", 1))
+            .build()
+            .run(runContextFactory.of(Map.of()));
+
+        assertThat(output.getDeletedCount(), is(2L));
+    }
+
+    @Test
+    void hintNamingAMissingIndexFailsAndDeletesNothing() {
+        var database = seed();
+
+        var delete = delete(database)
+            .filter(Map.of("status", "old"))
+            .hint("missing_1")
+            .build();
+
+        var e = assertThrows(MongoException.class, () -> delete.run(runContextFactory.of(Map.of())));
+        assertThat(e.getMessage(), containsString("hint provided does not correspond to an existing index"));
+        assertThat(count(database), is(3L));
+    }
+
+    private String seedUsers() {
+        var database = "ut_" + IdUtils.create().toLowerCase(Locale.ROOT);
+
+        try (MongoClient client = getMongoClient()) {
+            client.getDatabase(database).getCollection("users").insertOne(new Document("_id", 1).append("email", "Alice@Example.com"));
+        }
+
+        return database;
+    }
+
+    private long countUsers(String database) {
+        try (MongoClient client = getMongoClient()) {
+            return client.getDatabase(database).getCollection("users").countDocuments();
         }
     }
 
