@@ -25,11 +25,7 @@ public class MongoDbConnection {
     @Schema(
         title = "Connection string to MongoDB server",
         description = "[URL format](https://docs.mongodb.com/manual/reference/connection-string/) " +
-            "like `mongodb://mongodb0.example.com:27017`. " +
-            "By default the driver sets no socket timeout (`socketTimeoutMS=0`), so an in-flight operation " +
-            "against an unreachable replica-set primary waits until the connection recovers instead of failing over. " +
-            "Include `socketTimeoutMS` (or `timeoutMS`) in the URI for replica-set failover during a network partition, " +
-            "for example `mongodb://m1:27017,m2:27017,m3:27017/?replicaSet=rs0&socketTimeoutMS=15000`."
+            "like `mongodb://mongodb0.example.com:27017`"
     )
     @NotNull
     @PluginProperty(secret = true)
