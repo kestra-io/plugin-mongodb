@@ -11,6 +11,7 @@ import com.mongodb.MongoException;
 import com.mongodb.MongoWriteConcernException;
 import com.mongodb.client.MongoClient;
 import com.mongodb.client.MongoCollection;
+import com.mongodb.client.model.DeleteOptions;
 import com.mongodb.client.result.DeleteResult;
 
 import io.kestra.core.models.annotations.Example;
@@ -63,6 +64,27 @@ import lombok.experimental.SuperBuilder;
                         $oid: 60930c39a982931c20ef6cd6
                 """
         ),
+        @Example(
+            title = "Delete a user by email regardless of case.",
+            full = true,
+            code = """
+                id: mongodb_delete_collation
+                namespace: company.team
+
+                tasks:
+                  - id: delete
+                    type: io.kestra.plugin.mongodb.Delete
+                    connection:
+                      uri: "{{ secret('MONGODB_URI') }}"
+                    database: "my_database"
+                    collection: "users"
+                    filter:
+                      email: "alice@example.com"
+                    collation:
+                      locale: en
+                      strength: 2
+                """
+        ),
     },
     metrics = {
         @Metric(
@@ -95,6 +117,27 @@ public class Delete extends AbstractTask implements RunnableTask<Delete.Output> 
     @PluginProperty(group = "advanced")
     private Property<Operation> operation = Property.ofValue(Operation.DELETE_ONE);
 
+    @Schema(
+        title = "Collation",
+        description = """
+            Language rules for comparing strings in `filter`, as a map or a JSON string rendered before execution, for example `{locale: en, strength: 2}` to match regardless of case.
+            Supported fields: `locale`, `caseLevel`, `caseFirst`, `strength`, `numericOrdering`, `alternate`, `maxVariable`, `normalization` and `backwards`, as in `Bulk`; any other field fails.
+            A rendered string such as `"2"` is accepted for `strength`, and `"true"` or `"false"` for the boolean fields, so they can come from an expression.
+            """
+    )
+    @PluginProperty(dynamic = true, group = "advanced")
+    private Object collation;
+
+    @Schema(
+        title = "Index hint",
+        description = """
+            Index MongoDB must use to find the documents: an index name such as `email_1`, or a key pattern as a map or a JSON string, for example `{"email": 1}`.
+            The delete fails if no such index exists.
+            """
+    )
+    @PluginProperty(dynamic = true, group = "advanced")
+    private Object hint;
+
     @Override
     public Delete.Output run(RunContext runContext) throws Exception {
         Logger logger = runContext.logger();
@@ -110,15 +153,20 @@ public class Delete extends AbstractTask implements RunnableTask<Delete.Output> 
             throw new IllegalArgumentException("`filter` must not be an empty map with DELETE_MANY: it deletes every document and can come from a dropped null. Set `filter: '{}'` to delete every document in the collection.");
         }
 
+        var rCollation = MongoDbService.toCollation(runContext, "collation", this.collation);
+        var rHint = MongoDbService.toHint(runContext, "hint", this.hint);
+        var options = new DeleteOptions().collation(rCollation);
+        MongoDbService.applyHint(rHint, options::hintString, options::hint);
+
         try (MongoClient client = this.client(runContext)) {
             MongoCollection<Bson> collection = this.collection(runContext, client);
 
             DeleteResult deleteResult;
             try {
                 if (Operation.DELETE_ONE.equals(rOperation)) {
-                    deleteResult = collection.deleteOne(bsonFilter);
+                    deleteResult = collection.deleteOne(bsonFilter, options);
                 } else {
-                    deleteResult = collection.deleteMany(bsonFilter);
+                    deleteResult = collection.deleteMany(bsonFilter, options);
                 }
             } catch (MongoWriteConcernException e) {
                 // applied on the primary, only the write concern failed; keep the count so the task does not fail empty (see AbstractLoad)
