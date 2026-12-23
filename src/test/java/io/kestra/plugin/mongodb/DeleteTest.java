@@ -23,6 +23,7 @@ import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.sameInstance;
+import static org.hamcrest.Matchers.startsWith;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class DeleteTest extends MongoDbContainer {
@@ -152,6 +153,60 @@ class DeleteTest extends MongoDbContainer {
 
         assertThat(output.getDeletedCount(), is(1L));
         assertThat(countUsers(database), is(0L));
+    }
+
+    @Test
+    void collationFromAnExpressionInAMapIsRead() throws Exception {
+        var database = seedUsers();
+
+        var output = delete(database)
+            .collection(Property.ofValue("users"))
+            .filter(Map.of("email", "alice@example.com"))
+            .collation(Map.of("locale", "en", "strength", "{{ strength }}", "caseLevel", "{{ caseLevel }}"))
+            .build()
+            .run(runContextFactory.of(Map.of("strength", 2, "caseLevel", false)));
+
+        assertThat(output.getDeletedCount(), is(1L));
+    }
+
+    @Test
+    void collationWithAnUnknownFieldFailsAndDeletesNothing() {
+        var database = seedUsers();
+
+        var delete = delete(database)
+            .collection(Property.ofValue("users"))
+            .filter(Map.of("email", "alice@example.com"))
+            .collation(Map.of("locale", "en", "strenght", 2))
+            .build();
+
+        var e = assertThrows(IllegalArgumentException.class, () -> delete.run(runContextFactory.of(Map.of())));
+        assertThat(
+            e.getMessage(),
+            is("`collation` has unknown field strenght: the supported fields are locale, caseLevel, caseFirst, strength, numericOrdering, alternate, maxVariable, normalization, backwards")
+        );
+        assertThat(countUsers(database), is(1L));
+    }
+
+    @Test
+    void collationErrorsNameTheField() {
+        var database = seedUsers();
+
+        for (var test : List.of(
+            Map.entry(Map.<String, Object>of("locale", "en", "strength", "high"), "`collation.strength` must be an integer, but is \"high\""),
+            Map.entry(Map.<String, Object>of("locale", "en", "strength", 9), "`collation.strength` is invalid: "),
+            Map.entry(Map.<String, Object>of("locale", 1), "`collation.locale` must be a string, but is 1"),
+            Map.entry(Map.<String, Object>of("locale", "en", "backwards", "yes"), "`collation.backwards` must be true or false, but is \"yes\"")
+        )) {
+            var delete = delete(database)
+                .collection(Property.ofValue("users"))
+                .filter(Map.of("email", "alice@example.com"))
+                .collation(test.getKey())
+                .build();
+
+            var e = assertThrows(IllegalArgumentException.class, () -> delete.run(runContextFactory.of(Map.of())));
+            assertThat(e.getMessage(), startsWith(test.getValue()));
+        }
+        assertThat(countUsers(database), is(1L));
     }
 
     @Test

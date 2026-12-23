@@ -1,10 +1,7 @@
 package io.kestra.plugin.mongodb;
 
-import java.util.List;
-
 import com.fasterxml.jackson.annotation.JsonInclude;
 import org.bson.BsonDocument;
-import org.bson.BsonValue;
 import org.bson.conversions.Bson;
 import org.slf4j.Logger;
 
@@ -12,7 +9,6 @@ import com.mongodb.MongoException;
 import com.mongodb.MongoWriteConcernException;
 import com.mongodb.client.MongoClient;
 import com.mongodb.client.MongoCollection;
-import com.mongodb.client.model.Collation;
 import com.mongodb.client.model.ReplaceOptions;
 import com.mongodb.client.model.UpdateOptions;
 import com.mongodb.client.result.UpdateResult;
@@ -46,7 +42,8 @@ import lombok.experimental.SuperBuilder;
         ### Failures
         `UPDATE_MANY` is not atomic: if it fails mid-write (failover, network error, or a failing document such as a duplicate key), some documents may already be updated and the task reports no count.
         Before retrying, check the update is safe to apply twice: `$inc`, `$push` and `$mul` apply again, and an update that changes a field the filter matches on reaches other documents. To make a retry safe, add `"batchId": {"$ne": "{{ execution.id }}"}` to the filter and set `"batchId": "{{ execution.id }}"`.
-        With `upsert: true`, the failed attempt may already have inserted the document: a retry then matches it and applies the update to it, so `$inc` counts twice.
+        With `upsert: true`, don't add that `batchId` filter: after a first attempt that succeeded, the retry no longer matches the document and inserts a second one, or fails with a duplicate key error when the filter sets `_id`.
+        Filter on `_id` only and use operators that are safe to repeat, such as `$set` and `$setOnInsert`: the failed attempt may already have inserted the document, and a retry then updates it, so `$inc` counts twice.
         """
 )
 @Plugin(
@@ -107,7 +104,7 @@ import lombok.experimental.SuperBuilder;
                   - id: count_run
                     type: io.kestra.plugin.mongodb.Update
                     connection:
-                      uri: "mongodb://root:example@localhost:27017/?authSource=admin"
+                      uri: "{{ secret('MONGODB_URI') }}"
                     database: "my_database"
                     collection: "counters"
                     filter:
@@ -127,7 +124,7 @@ import lombok.experimental.SuperBuilder;
                   - id: zero_sku
                     type: io.kestra.plugin.mongodb.Update
                     connection:
-                      uri: "mongodb://root:example@localhost:27017/?authSource=admin"
+                      uri: "{{ secret('MONGODB_URI') }}"
                     database: "my_database"
                     collection: "orders"
                     filter:
@@ -198,16 +195,19 @@ public class Update extends AbstractTask implements RunnableTask<Update.Output> 
         description = """
             Conditions that select which array elements an `$[identifier]` in `document` updates, as a list of maps or a JSON array string rendered before execution, for example `[{"i.sku": "a"}]` for `{"$set": {"items.$[i].qty": 0}}`.
             Only with UPDATE_ONE and UPDATE_MANY: REPLACE_ONE fails, because a replacement document has no array update operators.
+            A null map entry is dropped when the flow is parsed; pass a JSON string when a null is needed, for example `'[{"i.deletedAt": null}]'`.
             """
     )
     @PluginProperty(dynamic = true, group = "advanced")
+    @JsonInclude(value = JsonInclude.Include.NON_NULL, content = JsonInclude.Include.ALWAYS)
     private Object arrayFilters;
 
     @Schema(
         title = "Collation",
         description = """
             Language rules for comparing strings in `filter`, as a map or a JSON string rendered before execution, for example `{locale: en, strength: 2}` to match regardless of case.
-            Supported fields: `locale`, `caseLevel`, `caseFirst`, `strength`, `numericOrdering`, `alternate`, `maxVariable`, `normalization` and `backwards`, as in `Bulk`.
+            Supported fields: `locale`, `caseLevel`, `caseFirst`, `strength`, `numericOrdering`, `alternate`, `maxVariable`, `normalization` and `backwards`, as in `Bulk`; any other field fails.
+            A rendered string such as `"2"` is accepted for `strength`, and `"true"` or `"false"` for the boolean fields, so they can come from an expression.
             """
     )
     @PluginProperty(dynamic = true, group = "advanced")
@@ -237,12 +237,12 @@ public class Update extends AbstractTask implements RunnableTask<Update.Output> 
         }
 
         var rUpsert = runContext.render(this.upsert).as(Boolean.class).orElse(false);
-        List<Bson> rArrayFilters = MongoDbService.toDocumentList(runContext, "arrayFilters", this.arrayFilters);
+        var rArrayFilters = MongoDbService.toDocumentList(runContext, "arrayFilters", this.arrayFilters);
         if (rArrayFilters != null && Operation.REPLACE_ONE.equals(rOperation)) {
             throw new IllegalArgumentException("`arrayFilters` can't be used with REPLACE_ONE: a replacement document has no array update operators. Use UPDATE_ONE or UPDATE_MANY.");
         }
-        Collation rCollation = this.collation == null ? null : MongoDbService.collation(MongoDbService.toDocument(runContext, "collation", this.collation));
-        BsonValue rHint = MongoDbService.toHint(runContext, "hint", this.hint);
+        var rCollation = MongoDbService.toCollation(runContext, "collation", this.collation);
+        var rHint = MongoDbService.toHint(runContext, "hint", this.hint);
 
         try (MongoClient client = this.client(runContext)) {
             MongoCollection<Bson> collection = this.collection(runContext, client);

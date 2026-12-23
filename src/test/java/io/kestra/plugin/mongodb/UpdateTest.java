@@ -242,6 +242,18 @@ class UpdateTest extends MongoDbContainer {
     }
 
     @Test
+    void collationWithAnUnknownFieldFails() {
+        var task = options(newDatabase(), "users")
+            .filter(Map.of("email", "alice@example.com"))
+            .document(Map.of("$set", Map.of("active", false)))
+            .collation("{\"locale\": \"en\", \"strenght\": 2}")
+            .build();
+
+        var e = assertThrows(IllegalArgumentException.class, () -> task.run(runContextFactory.of()));
+        assertThat(e.getMessage(), startsWith("`collation` has unknown field strenght: the supported fields are locale, "));
+    }
+
+    @Test
     void hintUsesTheNamedIndexOrKeyPattern() throws Exception {
         var database = newDatabase();
         try (var client = getMongoClient()) {

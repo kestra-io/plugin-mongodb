@@ -4,7 +4,6 @@ import java.util.Map;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
 import org.bson.BsonDocument;
-import org.bson.BsonValue;
 import org.bson.conversions.Bson;
 import org.slf4j.Logger;
 
@@ -12,7 +11,6 @@ import com.mongodb.MongoException;
 import com.mongodb.MongoWriteConcernException;
 import com.mongodb.client.MongoClient;
 import com.mongodb.client.MongoCollection;
-import com.mongodb.client.model.Collation;
 import com.mongodb.client.model.DeleteOptions;
 import com.mongodb.client.result.DeleteResult;
 
@@ -77,7 +75,7 @@ import lombok.experimental.SuperBuilder;
                   - id: delete
                     type: io.kestra.plugin.mongodb.Delete
                     connection:
-                      uri: "mongodb://root:example@localhost:27017/?authSource=admin"
+                      uri: "{{ secret('MONGODB_URI') }}"
                     database: "my_database"
                     collection: "users"
                     filter:
@@ -123,7 +121,8 @@ public class Delete extends AbstractTask implements RunnableTask<Delete.Output> 
         title = "Collation",
         description = """
             Language rules for comparing strings in `filter`, as a map or a JSON string rendered before execution, for example `{locale: en, strength: 2}` to match regardless of case.
-            Supported fields: `locale`, `caseLevel`, `caseFirst`, `strength`, `numericOrdering`, `alternate`, `maxVariable`, `normalization` and `backwards`, as in `Bulk`.
+            Supported fields: `locale`, `caseLevel`, `caseFirst`, `strength`, `numericOrdering`, `alternate`, `maxVariable`, `normalization` and `backwards`, as in `Bulk`; any other field fails.
+            A rendered string such as `"2"` is accepted for `strength`, and `"true"` or `"false"` for the boolean fields, so they can come from an expression.
             """
     )
     @PluginProperty(dynamic = true, group = "advanced")
@@ -154,8 +153,8 @@ public class Delete extends AbstractTask implements RunnableTask<Delete.Output> 
             throw new IllegalArgumentException("`filter` must not be an empty map with DELETE_MANY: it deletes every document and can come from a dropped null. Set `filter: '{}'` to delete every document in the collection.");
         }
 
-        Collation rCollation = this.collation == null ? null : MongoDbService.collation(MongoDbService.toDocument(runContext, "collation", this.collation));
-        BsonValue rHint = MongoDbService.toHint(runContext, "hint", this.hint);
+        var rCollation = MongoDbService.toCollation(runContext, "collation", this.collation);
+        var rHint = MongoDbService.toHint(runContext, "hint", this.hint);
         var options = new DeleteOptions().collation(rCollation);
         MongoDbService.applyHint(rHint, options::hintString, options::hint);
 

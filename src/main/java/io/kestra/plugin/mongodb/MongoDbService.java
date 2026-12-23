@@ -31,7 +31,9 @@ import com.mongodb.client.model.CollationMaxVariable;
 import com.mongodb.client.model.CollationStrength;
 import org.bson.BsonArray;
 import org.bson.BsonBinarySubType;
+import org.bson.BsonBoolean;
 import org.bson.BsonDocument;
+import org.bson.BsonInt32;
 import org.bson.BsonObjectId;
 import org.bson.BsonString;
 import org.bson.BsonType;
@@ -340,8 +342,83 @@ public abstract class MongoDbService {
         }
     }
 
+    private static final Map<String, BsonType> COLLATION_FIELDS = new LinkedHashMap<>();
+
+    static {
+        COLLATION_FIELDS.put("locale", BsonType.STRING);
+        COLLATION_FIELDS.put("caseLevel", BsonType.BOOLEAN);
+        COLLATION_FIELDS.put("caseFirst", BsonType.STRING);
+        COLLATION_FIELDS.put("strength", BsonType.INT32);
+        COLLATION_FIELDS.put("numericOrdering", BsonType.BOOLEAN);
+        COLLATION_FIELDS.put("alternate", BsonType.STRING);
+        COLLATION_FIELDS.put("maxVariable", BsonType.STRING);
+        COLLATION_FIELDS.put("normalization", BsonType.BOOLEAN);
+        COLLATION_FIELDS.put("backwards", BsonType.BOOLEAN);
+    }
+
+    private static final Pattern INT32 = Pattern.compile("-?\\d{1,9}");
+
     /**
-     * Reads a collation document, such as {"locale": "en", "strength": 2}. Unknown fields are ignored.
+     * Renders a collation property, a map or a string holding a JSON object, and reads it strictly: an unknown
+     * field or a value of the wrong type fails with the property and field names. A string holding an integer or a
+     * boolean is accepted for the fields of that type, because a templated map value always renders to a string.
+     * Returns null when the property isn't set.
+     */
+    public static Collation toCollation(RunContext runContext, String property, Object value) throws IllegalVariableEvaluationException, IOException {
+        if (value == null) {
+            return null;
+        }
+
+        var document = toDocument(runContext, property, value);
+        var unknown = document.keySet().stream().filter(key -> !COLLATION_FIELDS.containsKey(key)).toList();
+        if (!unknown.isEmpty()) {
+            throw new IllegalArgumentException(
+                "`" + property + "` has unknown field" + (unknown.size() > 1 ? "s " : " ") + String.join(", ", unknown)
+                    + ": the supported fields are " + String.join(", ", COLLATION_FIELDS.keySet())
+            );
+        }
+
+        var checked = new BsonDocument();
+        for (var entry : document.entrySet()) {
+            var field = property + "." + entry.getKey();
+            var fieldValue = coerce(field, COLLATION_FIELDS.get(entry.getKey()), entry.getValue());
+            try {
+                collation(new BsonDocument(entry.getKey(), fieldValue));
+            } catch (IllegalArgumentException e) {
+                throw new IllegalArgumentException("`" + field + "` is invalid: " + e.getMessage());
+            }
+            checked.put(entry.getKey(), fieldValue);
+        }
+
+        return collation(checked);
+    }
+
+    private static BsonValue coerce(String field, BsonType expected, BsonValue value) {
+        if (value.getBsonType() == expected) {
+            return value;
+        }
+
+        if (value.isString()) {
+            var text = value.asString().getValue().trim();
+            if (expected == BsonType.INT32 && INT32.matcher(text).matches()) {
+                return new BsonInt32(Integer.parseInt(text));
+            }
+            if (expected == BsonType.BOOLEAN && (text.equals("true") || text.equals("false"))) {
+                return BsonBoolean.valueOf(Boolean.parseBoolean(text));
+            }
+        }
+
+        var wanted = switch (expected) {
+            case INT32 -> "an integer";
+            case BOOLEAN -> "true or false";
+            default -> "a string";
+        };
+        throw new IllegalArgumentException("`" + field + "` must be " + wanted + ", but is " + toRelaxedJson(value));
+    }
+
+    /**
+     * Reads a collation document, such as {"locale": "en", "strength": 2}. Unknown fields are ignored, as in
+     * {@code Bulk}; tasks with a collation property use {@link #toCollation} instead.
      */
     static Collation collation(BsonDocument document) {
         Collation.Builder builder = Collation.builder();
