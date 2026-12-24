@@ -131,7 +131,14 @@ final class TriggerWatermark implements Find.QueryHook {
     }
 
     @Override
+    public BsonDocument projection(BsonDocument projection) {
+        validateProjection(projection, field);
+        return projection;
+    }
+
+    @Override
     public void document(BsonDocument document) {
+        validateDocument(document);
         this.lastDocument = document;
     }
 
@@ -143,23 +150,11 @@ final class TriggerWatermark implements Find.QueryHook {
             return;
         }
 
-        var value = valueAt(lastDocument, field);
-        if (value == null) {
-            throw new IllegalStateException("The returned documents don't contain the watermark field '" + field + "': include it in `projection`.");
-        }
-        if (value.isArray() || value.isDocument()) {
-            throw new IllegalStateException(
-                "The watermark field '" + field + "' must hold a single value such as a date, a number, a string or an ObjectId, not " + value.getBsonType() + "."
-            );
-        }
+        var value = validateDocument(lastDocument);
 
         var position = new BsonDocument("field", new BsonString(field)).append("value", value);
         if (!field.equals(ID)) {
-            var id = lastDocument.get(ID);
-            if (id == null) {
-                throw new IllegalStateException("The returned documents don't contain `_id`, which the watermark needs: don't exclude it in `projection`.");
-            }
-            position.append(ID, id);
+            position.append(ID, lastDocument.get(ID));
         }
 
         kvStore.put(
@@ -171,10 +166,75 @@ final class TriggerWatermark implements Find.QueryHook {
         );
     }
 
+    private BsonValue validateDocument(BsonDocument document) {
+        var value = valueAt(document, field);
+        if (value == null || value.isNull()) {
+            throw new IllegalStateException("The returned documents don't contain the watermark field '" + field + "': include it in `projection`.");
+        }
+        if (value.isArray() || value.isDocument()) {
+            throw new IllegalStateException(
+                "The watermark field '" + field + "' must hold a single value such as a date, a number, a string or an ObjectId, not " + value.getBsonType() + "."
+            );
+        }
+        if (!field.equals(ID) && document.get(ID) == null) {
+            throw new IllegalStateException("The returned documents don't contain `_id`, which the watermark needs: don't exclude it in `projection`.");
+        }
+        return value;
+    }
+
+    private void validateProjection(BsonDocument projection, String remainingField) {
+        for (var entry : projection.entrySet()) {
+            var entryKey = entry.getKey();
+            var value = entry.getValue();
+
+            if (entryKey.equals(remainingField)) {
+                if (!isInclusion(value)) {
+                    throw invalidProjection();
+                }
+                continue;
+            }
+
+            if (entryKey.startsWith(remainingField + ".")) {
+                throw invalidProjection();
+            }
+
+            if (remainingField.startsWith(entryKey + ".")) {
+                if (isInclusion(value)) {
+                    continue;
+                }
+                if (value.isDocument() && !isExpression(value.asDocument())) {
+                    validateProjection(value.asDocument(), remainingField.substring(entryKey.length() + 1));
+                    continue;
+                }
+                throw invalidProjection();
+            }
+        }
+    }
+
+    private IllegalArgumentException invalidProjection() {
+        return new IllegalArgumentException(
+            "`projection` must not transform or exclude the watermark field '" + field + "': set it to `1` or `true`, or omit it when excluding other fields."
+        );
+    }
+
+    private static boolean isInclusion(BsonValue value) {
+        if (value.isBoolean()) {
+            return value.asBoolean().getValue();
+        }
+        return value.isNumber() && value.asNumber().doubleValue() == 1.0;
+    }
+
+    private static boolean isExpression(BsonDocument document) {
+        return document.keySet().stream().anyMatch(entryKey -> entryKey.startsWith("$"));
+    }
+
     // follows a dotted path such as "meta.updatedAt" through nested documents
     private static BsonValue valueAt(BsonDocument document, String path) {
         BsonValue value = document;
         for (var part : path.split("\\.")) {
+            if (value.isArray()) {
+                return value;
+            }
             if (!value.isDocument()) {
                 return null;
             }
