@@ -209,7 +209,7 @@ public class Aggregate extends AbstractTask implements RunnableTask<Aggregate.Ou
         try (MongoClient client = this.client(runContext)) {
             MongoCollection<BsonDocument> collection = this.collection(runContext, client, BsonDocument.class);
 
-            List<BsonDocument> pipelineStages = new ArrayList<>();
+            var pipelineStages = new ArrayList<BsonDocument>();
             if (this.pipeline != null) {
                 for (var stage : this.renderedStages(runContext)) {
                     var bsonStage = MongoDbService.toDocument(stage);
