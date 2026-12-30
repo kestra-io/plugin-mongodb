@@ -8,6 +8,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
+import com.mongodb.MongoException;
 import com.mongodb.client.MongoClient;
 import com.mongodb.client.MongoCursor;
 
@@ -280,6 +281,8 @@ public class Trigger extends AbstractTrigger implements PollingTriggerInterface,
             }
 
             return Optional.of(execution);
+        } catch (MongoException e) {
+            throw MongoDbService.withClosedConnectionHint(e);
         } finally {
             this.cursor = null;
             this.client = null;

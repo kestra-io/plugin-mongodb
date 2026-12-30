@@ -28,6 +28,8 @@ public class MongoDbConnection {
         description = """
             [URL format](https://docs.mongodb.com/manual/reference/connection-string/) like `mongodb://mongodb0.example.com:27017`.
 
+            Each task run and each trigger poll opens its own client and closes it when done. The client keeps up to two monitoring connections to each server, plus one connection for each operation in progress, so a task on a standalone server uses up to three connections. When MongoDB has reached its connection limit (`net.maxIncomingConnections`), it closes new connections without replying, and the task fails with a message that says so.
+
             A TLS connection trusts the certificates of the Kestra JVM trust store, unless `caCertificate` is set. The MongoDB Java driver ignores the `tlsCAFile`, `tlsCertificateKeyFile`, `tlsCertificateKeyFilePassword`, `tlsAllowInvalidCertificates`, `tlsDisableOCSPEndpointCheck` and `tlsDisableCertificateRevocationCheck` options, so the task or trigger logs a warning when the URI sets one of them. Use `caCertificate` instead of `tlsCAFile`, and `clientCertificate` with `clientKey` instead of `tlsCertificateKeyFile`. The other options have no replacement. `tlsInsecure=true` only turns off hostname verification, like `tlsAllowInvalidHostnames=true`."""
     )
     @NotNull

@@ -12,6 +12,7 @@ import org.bson.BsonDocument;
 import org.slf4j.Logger;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
+import com.mongodb.MongoException;
 import com.mongodb.client.FindIterable;
 import com.mongodb.client.MongoClient;
 import com.mongodb.client.MongoCollection;
@@ -171,6 +172,8 @@ public class Find extends AbstractTask implements RunnableTask<Find.Output> {
             return run(runContext, client, mongoCursor ->
             {
             }, QueryHook.NONE);
+        } catch (MongoException e) {
+            throw MongoDbService.withClosedConnectionHint(e);
         }
     }
 

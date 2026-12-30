@@ -13,22 +13,9 @@ import java.util.function.Consumer;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
-import com.fasterxml.jackson.annotation.JsonInclude;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.mongodb.MongoException;
-import com.mongodb.MongoNodeIsRecoveringException;
-import com.mongodb.MongoNotPrimaryException;
-import com.mongodb.MongoOperationTimeoutException;
-import com.mongodb.MongoSocketException;
-import com.mongodb.MongoSocketOpenException;
-import com.mongodb.MongoWriteConcernException;
-import com.mongodb.MongoWriteException;
-import com.mongodb.client.model.Collation;
-import com.mongodb.client.model.CollationAlternate;
-import com.mongodb.client.model.CollationCaseFirst;
-import com.mongodb.client.model.CollationMaxVariable;
-import com.mongodb.client.model.CollationStrength;
+import javax.net.ssl.SSLHandshakeException;
+
+import org.apache.commons.lang3.exception.ExceptionUtils;
 import org.bson.BsonArray;
 import org.bson.BsonBinarySubType;
 import org.bson.BsonBoolean;
@@ -42,6 +29,25 @@ import org.bson.conversions.Bson;
 import org.bson.json.JsonReader;
 import org.bson.types.Decimal128;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.mongodb.MongoException;
+import com.mongodb.MongoNodeIsRecoveringException;
+import com.mongodb.MongoNotPrimaryException;
+import com.mongodb.MongoOperationTimeoutException;
+import com.mongodb.MongoSocketException;
+import com.mongodb.MongoSocketOpenException;
+import com.mongodb.MongoSocketReadException;
+import com.mongodb.MongoTimeoutException;
+import com.mongodb.MongoWriteConcernException;
+import com.mongodb.MongoWriteException;
+import com.mongodb.client.model.Collation;
+import com.mongodb.client.model.CollationAlternate;
+import com.mongodb.client.model.CollationCaseFirst;
+import com.mongodb.client.model.CollationMaxVariable;
+import com.mongodb.client.model.CollationStrength;
+
 import io.kestra.core.exceptions.IllegalVariableEvaluationException;
 import io.kestra.core.runners.RunContext;
 import io.kestra.core.serializers.JacksonMapper;
@@ -51,6 +57,18 @@ public abstract class MongoDbService {
      * Maximum levels of nesting MongoDB accepts in a document.
      */
     public static final int MAX_NESTING_DEPTH = 100;
+
+    // what the driver reports when MongoDB closes a connection without replying, for example at its connection limit
+    private static final String CLOSED_CONNECTION = "Prematurely reached end of stream";
+
+    // the same during a TLS handshake, also what a MongoDB with TLS disabled causes when it receives one
+    private static final String CLOSED_TLS_HANDSHAKE = "Remote host terminated the handshake";
+
+    static final String CLOSED_CONNECTION_HINT = """
+        MongoDB closed the connection without replying. Likely causes: it has reached its connection limit \
+        (`net.maxIncomingConnections`), it requires TLS and the connection doesn't use it, the connection uses TLS (`tls=true`, `mongodb+srv`, \
+        `caCertificate` or `clientCertificate`) and MongoDB has TLS disabled, it requires a client certificate and `clientCertificate` is missing \
+        or not trusted, or it stopped or restarted. Check the MongoDB server log""";
 
     /**
      * How an ObjectId is rendered in task output. HEX keeps the pre-existing bare hex string; EXTENDED_JSON
@@ -470,10 +488,12 @@ public abstract class MongoDbService {
             return null;
         }
 
-        if (e instanceof MongoSocketException
-            || e instanceof MongoOperationTimeoutException
-            || e instanceof MongoNotPrimaryException
-            || e instanceof MongoNodeIsRecoveringException) {
+        if (
+            e instanceof MongoSocketException
+                || e instanceof MongoOperationTimeoutException
+                || e instanceof MongoNotPrimaryException
+                || e instanceof MongoNodeIsRecoveringException
+        ) {
             // other MongoTimeoutExceptions come from server selection or the connection pool, before the write is sent
             return "before MongoDB confirmed it";
         }
@@ -494,7 +514,33 @@ public abstract class MongoDbService {
      * @param retry what the user should know before retrying
      */
     static IllegalStateException unknownWriteOutcomeError(Object operation, String cause, String unknown, String retry, MongoException e) {
-        return new IllegalStateException("The %s failed %s, so %s. %s: %s".formatted(operation, cause, unknown, retry, e.getMessage()), e);
+        return new IllegalStateException("The %s failed %s, so %s. %s: %s".formatted(operation, cause, unknown, retry, errorMessage(e)), e);
+    }
+
+    // a server selection timeout only reports the monitoring connection's error in the cluster view of its message
+    static boolean isClosedConnection(Throwable e) {
+        return ExceptionUtils.getThrowableList(e).stream().anyMatch(cause ->
+        {
+            var message = cause.getMessage();
+            if (message == null) {
+                return false;
+            }
+
+            if (cause instanceof MongoTimeoutException) {
+                return message.contains(CLOSED_CONNECTION) || message.contains(CLOSED_TLS_HANDSHAKE);
+            }
+
+            return cause instanceof MongoSocketReadException && message.contains(CLOSED_CONNECTION)
+                || cause instanceof SSLHandshakeException && message.contains(CLOSED_TLS_HANDSHAKE);
+        });
+    }
+
+    static String errorMessage(Throwable e) {
+        return isClosedConnection(e) ? "%s: %s".formatted(CLOSED_CONNECTION_HINT, e.getMessage()) : e.getMessage();
+    }
+
+    static MongoException withClosedConnectionHint(MongoException e) {
+        return isClosedConnection(e) ? new MongoException(errorMessage(e), e) : e;
     }
 
     public static String toIdString(BsonValue id) {
