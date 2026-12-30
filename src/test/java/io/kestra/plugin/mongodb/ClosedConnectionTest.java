@@ -38,12 +38,7 @@ import static org.hamcrest.Matchers.instanceOf;
 import static org.hamcrest.Matchers.startsWith;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
-/**
- * No container: a local socket stands in for a MongoDB that has reached its connection limit, which accepts each
- * connection and closes it without replying. The driver then only reports "Prematurely reached end of stream", inside
- * a server selection timeout (or, with tls=true, "Remote host terminated the handshake"), so every task and the trigger
- * must name the likely causes.
- */
+// a local socket stands in for a MongoDB at its connection limit, which accepts each connection and closes it without replying
 @KestraTest
 class ClosedConnectionTest {
     private static final List<Socket> ACCEPTED = new CopyOnWriteArrayList<>();

@@ -15,6 +15,20 @@ import java.util.stream.Collectors;
 
 import javax.net.ssl.SSLHandshakeException;
 
+import org.apache.commons.lang3.exception.ExceptionUtils;
+import org.bson.BsonArray;
+import org.bson.BsonBinarySubType;
+import org.bson.BsonBoolean;
+import org.bson.BsonDocument;
+import org.bson.BsonInt32;
+import org.bson.BsonObjectId;
+import org.bson.BsonString;
+import org.bson.BsonType;
+import org.bson.BsonValue;
+import org.bson.conversions.Bson;
+import org.bson.json.JsonReader;
+import org.bson.types.Decimal128;
+
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -28,24 +42,11 @@ import com.mongodb.MongoSocketReadException;
 import com.mongodb.MongoTimeoutException;
 import com.mongodb.MongoWriteConcernException;
 import com.mongodb.MongoWriteException;
-import org.apache.commons.lang3.exception.ExceptionUtils;
 import com.mongodb.client.model.Collation;
 import com.mongodb.client.model.CollationAlternate;
 import com.mongodb.client.model.CollationCaseFirst;
 import com.mongodb.client.model.CollationMaxVariable;
 import com.mongodb.client.model.CollationStrength;
-import org.bson.BsonArray;
-import org.bson.BsonBinarySubType;
-import org.bson.BsonBoolean;
-import org.bson.BsonDocument;
-import org.bson.BsonInt32;
-import org.bson.BsonObjectId;
-import org.bson.BsonString;
-import org.bson.BsonType;
-import org.bson.BsonValue;
-import org.bson.conversions.Bson;
-import org.bson.json.JsonReader;
-import org.bson.types.Decimal128;
 
 import io.kestra.core.exceptions.IllegalVariableEvaluationException;
 import io.kestra.core.runners.RunContext;
@@ -60,13 +61,13 @@ public abstract class MongoDbService {
     // what the driver reports when MongoDB closes a connection without replying, for example at its connection limit
     private static final String CLOSED_CONNECTION = "Prematurely reached end of stream";
 
-    // the same over TLS (tls=true, the default for mongodb+srv), where the JDK reports the end of the stream during the handshake.
-    // A MongoDB with TLS disabled also closes the connection this way when it receives the handshake
+    // the same during a TLS handshake, also what a MongoDB with TLS disabled causes when it receives one
     private static final String CLOSED_TLS_HANDSHAKE = "Remote host terminated the handshake";
 
     static final String CLOSED_CONNECTION_HINT = "MongoDB closed the connection without replying. Likely causes: it has reached its connection limit "
-        + "(`net.maxIncomingConnections`), it requires TLS and the URI doesn't set `tls=true`, the URI enables TLS (`tls=true` or `mongodb+srv`) "
-        + "and MongoDB has TLS disabled, or it stopped or restarted. Check the MongoDB server log";
+        + "(`net.maxIncomingConnections`), it requires TLS and the connection doesn't use it, the connection uses TLS (`tls=true`, `mongodb+srv`, "
+        + "`caCertificate` or `clientCertificate`) and MongoDB has TLS disabled, it requires a client certificate and `clientCertificate` is missing "
+        + "or not trusted, or it stopped or restarted. Check the MongoDB server log";
 
     /**
      * How an ObjectId is rendered in task output. HEX keeps the pre-existing bare hex string; EXTENDED_JSON
@@ -486,10 +487,12 @@ public abstract class MongoDbService {
             return null;
         }
 
-        if (e instanceof MongoSocketException
-            || e instanceof MongoOperationTimeoutException
-            || e instanceof MongoNotPrimaryException
-            || e instanceof MongoNodeIsRecoveringException) {
+        if (
+            e instanceof MongoSocketException
+                || e instanceof MongoOperationTimeoutException
+                || e instanceof MongoNotPrimaryException
+                || e instanceof MongoNodeIsRecoveringException
+        ) {
             // other MongoTimeoutExceptions come from server selection or the connection pool, before the write is sent
             return "before MongoDB confirmed it";
         }

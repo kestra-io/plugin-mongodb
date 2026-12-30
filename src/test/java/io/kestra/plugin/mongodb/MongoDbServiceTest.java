@@ -95,10 +95,14 @@ class MongoDbServiceTest {
         assertThat(MongoDbService.isClosedConnection(closed), is(true));
         assertThat(MongoDbService.isClosedConnection(new RuntimeException(closed)), is(true));
         // the monitoring connection's error only appears in the cluster view of a server selection timeout
-        assertThat(MongoDbService.isClosedConnection(new MongoTimeoutException(
-            "Timed out while waiting for a server that matches ReadPreferenceServerSelector{readPreference=primary}. Client view of cluster state is "
-                + "{type=UNKNOWN, servers=[{address=mongo:27017, type=UNKNOWN, state=CONNECTING, exception={com.mongodb.MongoSocketReadException: Prematurely reached end of stream}}]"
-        )), is(true));
+        assertThat(
+            MongoDbService.isClosedConnection(
+                new MongoTimeoutException(
+                    "Timed out while waiting for a server that matches ReadPreferenceServerSelector{readPreference=primary}. Client view of cluster state is "
+                        + "{type=UNKNOWN, servers=[{address=mongo:27017, type=UNKNOWN, state=CONNECTING, exception={com.mongodb.MongoSocketReadException: Prematurely reached end of stream}}]"
+                )
+            ), is(true)
+        );
     }
 
     // over TLS (tls=true, or mongodb+srv), the JDK reports the closed connection as a handshake that the server ended
@@ -107,11 +111,15 @@ class MongoDbServiceTest {
         var handshake = new MongoSocketWriteException("Exception sending message", new ServerAddress(), new SSLHandshakeException("Remote host terminated the handshake"));
 
         assertThat(MongoDbService.isClosedConnection(handshake), is(true));
-        assertThat(MongoDbService.isClosedConnection(new MongoTimeoutException(
-            "Timed out while waiting for a server that matches ReadPreferenceServerSelector{readPreference=primary}. Client view of cluster state is "
-                + "{type=UNKNOWN, servers=[{address=mongo:27017, type=UNKNOWN, state=CONNECTING, exception={com.mongodb.MongoSocketWriteException: Exception sending message}, "
-                + "caused by {javax.net.ssl.SSLHandshakeException: Remote host terminated the handshake}, caused by {java.io.EOFException: SSL peer shut down incorrectly}}]"
-        )), is(true));
+        assertThat(
+            MongoDbService.isClosedConnection(
+                new MongoTimeoutException(
+                    "Timed out while waiting for a server that matches ReadPreferenceServerSelector{readPreference=primary}. Client view of cluster state is "
+                        + "{type=UNKNOWN, servers=[{address=mongo:27017, type=UNKNOWN, state=CONNECTING, exception={com.mongodb.MongoSocketWriteException: Exception sending message}, "
+                        + "caused by {javax.net.ssl.SSLHandshakeException: Remote host terminated the handshake}, caused by {java.io.EOFException: SSL peer shut down incorrectly}}]"
+                )
+            ), is(true)
+        );
     }
 
     @Test
@@ -122,9 +130,11 @@ class MongoDbServiceTest {
                 + "{type=UNKNOWN, servers=[{address=mongo:27017, type=UNKNOWN, state=CONNECTING, exception={com.mongodb.MongoSocketOpenException: Exception opening socket}}]"
         );
         // a TLS handshake that fails for another reason, such as an untrusted certificate, is not a closed connection
-        var untrusted = new MongoSocketWriteException("Exception sending message", new ServerAddress(), new SSLHandshakeException(
-            "PKIX path building failed: sun.security.provider.certpath.SunCertPathBuilderException: unable to find valid certification path to requested target"
-        ));
+        var untrusted = new MongoSocketWriteException(
+            "Exception sending message", new ServerAddress(), new SSLHandshakeException(
+                "PKIX path building failed: sun.security.provider.certpath.SunCertPathBuilderException: unable to find valid certification path to requested target"
+            )
+        );
 
         assertThat(MongoDbService.isClosedConnection(reset), is(false));
         assertThat(MongoDbService.isClosedConnection(refused), is(false));
@@ -139,11 +149,14 @@ class MongoDbServiceTest {
 
         var e = MongoDbService.withClosedConnectionHint(closed);
 
-        assertThat(e.getMessage(), is(
-            "MongoDB closed the connection without replying. Likely causes: it has reached its connection limit (`net.maxIncomingConnections`), "
-                + "it requires TLS and the URI doesn't set `tls=true`, the URI enables TLS (`tls=true` or `mongodb+srv`) and MongoDB has TLS disabled, "
-                + "or it stopped or restarted. Check the MongoDB server log: Prematurely reached end of stream"
-        ));
+        assertThat(
+            e.getMessage(), is(
+                "MongoDB closed the connection without replying. Likely causes: it has reached its connection limit (`net.maxIncomingConnections`), "
+                    + "it requires TLS and the connection doesn't use it, the connection uses TLS (`tls=true`, `mongodb+srv`, `caCertificate` or "
+                    + "`clientCertificate`) and MongoDB has TLS disabled, it requires a client certificate and `clientCertificate` is missing or not trusted, "
+                    + "or it stopped or restarted. Check the MongoDB server log: Prematurely reached end of stream"
+            )
+        );
         assertThat(e.getCause(), sameInstance(closed));
     }
 }
