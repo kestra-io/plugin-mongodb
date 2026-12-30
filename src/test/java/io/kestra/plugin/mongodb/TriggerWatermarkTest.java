@@ -287,6 +287,36 @@ class TriggerWatermarkTest extends MongoDbContainer {
         assertThat(skipError.getMessage(), containsString("`skip` can't be combined with `watermarkField`"));
     }
 
+    @Test
+    void arrayWatermarkInAnEarlierDocumentFailsPollBeforeExecutionOrSavingPosition() throws Exception {
+        insert(
+            order(1, 1),
+            new Document("_id", 2).append("updatedAt", List.of(at(0), at(5))),
+            order(3, 2)
+        );
+        var trigger = trigger("updatedAt").build();
+
+        var error = assertThrows(IllegalStateException.class, () -> poll(trigger));
+        assertThat(error.getMessage(), containsString("must hold a single value"));
+        assertThat(error.getMessage(), containsString("ARRAY"));
+        assertThat(storedPosition(trigger).isPresent(), is(false));
+    }
+
+    @Test
+    void transformingProjectionOnWatermarkFieldFailsWithoutStalling() throws Exception {
+        insert(new Document("_id", 1).append("updatedAt", at(1)).append("title", "one"));
+        var transforming = trigger("updatedAt")
+            .projection(Map.of("title", 1, "updatedAt", Map.of("$dateToString", Map.of("format", "%Y-%m-%d %H:%M", "date", "$updatedAt"))))
+            .build();
+
+        var error = assertThrows(IllegalArgumentException.class, () -> poll(transforming));
+        assertThat(error.getMessage(), containsString("projection"));
+        assertThat(storedPosition(transforming).isPresent(), is(false));
+
+        var valid = trigger("updatedAt").projection(Map.of("title", 1, "updatedAt", 1)).build();
+        assertThat(poll(valid), contains(1));
+    }
+
     private Trigger.TriggerBuilder<?, ?> trigger(String watermarkField) {
         var builder = Trigger.builder()
             .id("watch_" + IdUtils.create())

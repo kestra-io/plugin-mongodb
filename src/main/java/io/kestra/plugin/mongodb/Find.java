@@ -198,7 +198,7 @@ public class Find extends AbstractTask implements RunnableTask<Find.Output> {
         FindIterable<BsonDocument> find = collection.find(bsonFilter);
 
         if (this.projection != null) {
-            find.projection(MongoDbService.toDocument(runContext, "projection", this.projection));
+            find.projection(queryHook.projection(MongoDbService.toDocument(runContext, "projection", this.projection)));
         }
 
         var bsonSort = queryHook.sort(this.sort != null ? MongoDbService.toDocument(runContext, "sort", this.sort) : null);
@@ -311,6 +311,10 @@ public class Find extends AbstractTask implements RunnableTask<Find.Output> {
         // null means no sort
         default BsonDocument sort(BsonDocument sort) {
             return sort;
+        }
+
+        default BsonDocument projection(BsonDocument projection) {
+            return projection;
         }
 
         default void document(BsonDocument document) {
