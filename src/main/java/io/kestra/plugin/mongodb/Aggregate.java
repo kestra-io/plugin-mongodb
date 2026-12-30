@@ -46,7 +46,7 @@ import static io.kestra.core.utils.Rethrow.throwConsumer;
     description = """
         Executes a MongoDB aggregation pipeline on a collection. Pipeline stages are rendered from Flow variables as BSON documents. Allows disk use by default, caps server execution at 60s and batches 1000 docs.
         Results are fetched into the outputs by default. Use `store: STORE` for large results, which writes them to internal storage.
-        A pipeline whose last stage is `$out` or `$merge` writes to its target collection on the server and is not read back: `rows`, `row` and `uri` stay empty and `size` is 0 whatever `store` is set to.
+        A pipeline whose last stage is `$merge` writes to its target collection on the server and is not read back, since that collection can hold documents the pipeline never wrote: `rows`, `row` and `uri` stay empty and `size` is 0 whatever `store` is set to.
         """
 )
 @Plugin(
@@ -167,7 +167,7 @@ public class Aggregate extends AbstractTask implements RunnableTask<Aggregate.Ou
         description = """
             FETCH returns all rows in `rows`, FETCH_ONE a single row in `row`, NONE only the `size`, STORE writes an Ion file to internal storage. Defaults to FETCH.
             FETCH holds every row in memory and saves it in the execution. Use STORE for large results: Kestra rejects task results above `kestra.queue.message-protection.limit` (1 MiB by default since 2.0), and the task logs a warning when the rows pass 1 MiB.
-            Ignored when the pipeline ends with `$out` or `$merge`: nothing is read back from the target collection.
+            Ignored when the pipeline ends with `$merge`: nothing is read back from the target collection.
             """
     )
     @Builder.Default
@@ -241,10 +241,10 @@ public class Aggregate extends AbstractTask implements RunnableTask<Aggregate.Ou
                 .as(MongoDbService.ObjectIdFormat.class)
                 .orElse(MongoDbService.ObjectIdFormat.HEX);
 
-            if (writesToCollection(pipelineStages)) {
-                // iterating the result would make the driver read the whole target collection back
+            if (endsWithMerge(pipelineStages)) {
+                // iterating the result would make the driver read the whole target collection back, including documents the pipeline never wrote
                 aggregate.toCollection();
-                logger.info("Pipeline ends with {}: results were written to the target collection and not read back", pipelineStages.getLast().getFirstKey());
+                logger.info("Pipeline ends with $merge: results were written to the target collection and not read back");
                 outputBuilder.size(0L);
             } else {
                 switch (runContext.render(this.store).as(FetchType.class).orElse(FetchType.FETCH)) {
@@ -290,12 +290,8 @@ public class Aggregate extends AbstractTask implements RunnableTask<Aggregate.Ou
         }
     }
 
-    private static boolean writesToCollection(List<BsonDocument> pipelineStages) {
-        if (pipelineStages.isEmpty()) {
-            return false;
-        }
-        var lastStage = pipelineStages.getLast();
-        return lastStage.containsKey("$out") || lastStage.containsKey("$merge");
+    private static boolean endsWithMerge(List<BsonDocument> pipelineStages) {
+        return !pipelineStages.isEmpty() && pipelineStages.getLast().containsKey("$merge");
     }
 
     private Pair<URI, Long> store(RunContext runContext, AggregateIterable<BsonDocument> documents, MongoDbService.ObjectIdFormat objectIdFormat) throws IOException {

@@ -307,52 +307,40 @@ class AggregateTest extends MongoDbContainer {
     }
 
     @Test
-    void outWritesTargetWithoutReadingItBack() throws Exception {
+    void outStillReturnsTheRowsItWrote() throws Exception {
         var target = "aggregate_out_target";
         try (var client = MongoClients.create(connectionUri)) {
             client.getDatabase(DATABASE_NAME).getCollection(target).drop();
         }
 
-        for (var store : List.of(FetchType.FETCH, FetchType.FETCH_ONE, FetchType.STORE, FetchType.NONE)) {
-            CapturingConnection.clear();
-
-            var output = Aggregate.builder()
-                .connection(CapturingConnection.builder().uri(Property.ofValue(connectionUri)).build())
-                .database(Property.ofValue(DATABASE_NAME))
-                .collection(Property.ofValue(COLLECTION_NAME))
-                .pipeline(
-                    Property.ofValue(
-                        List.of(
-                            Map.of("$match", Map.of("category", "Fiction")),
-                            Map.of("$out", target)
-                        )
+        var output = Aggregate.builder()
+            .connection(MongoDbConnection.builder().uri(Property.ofValue(connectionUri)).build())
+            .database(Property.ofValue(DATABASE_NAME))
+            .collection(Property.ofValue(COLLECTION_NAME))
+            .pipeline(
+                Property.ofValue(
+                    List.of(
+                        Map.of("$match", Map.of("category", "Fiction")),
+                        Map.of("$out", target)
                     )
                 )
-                .store(Property.ofValue(store))
-                .build()
-                .run(runContextFactory.of());
+            )
+            .build()
+            .run(runContextFactory.of());
 
-            assertThat(store.name(), output.getRows(), is(nullValue()));
-            assertThat(store.name(), output.getRow(), is(nullValue()));
-            assertThat(store.name(), output.getUri(), is(nullValue()));
-            assertThat(store.name(), output.getSize(), is(0L));
-            assertThat(store.name(), CapturingConnection.findCommands, is(empty()));
-        }
-
-        try (var client = MongoClients.create(connectionUri)) {
-            assertThat(client.getDatabase(DATABASE_NAME).getCollection(target).countDocuments(), is(2L));
-        }
+        assertThat(output.getSize(), is(2L));
+        assertThat(output.getRows(), hasSize(2));
     }
 
     @Test
-    void outGivenAsJsonStringPipelineIsNotReadBack() throws Exception {
-        var target = "aggregate_out_json_target";
+    void mergeGivenAsJsonStringPipelineIsNotReadBack() throws Exception {
+        var target = "aggregate_merge_json_target";
         try (var client = MongoClients.create(connectionUri)) {
             client.getDatabase(DATABASE_NAME).getCollection(target).drop();
         }
         var runContext = runContextFactory.of(
             Map.of(
-                "stages", "[{\"$match\": {\"category\": \"Fiction\"}}, {\"$out\": \"%s\"}]".formatted(target)
+                "stages", "[{\"$match\": {\"category\": \"Fiction\"}}, {\"$merge\": {\"into\": \"%s\"}}]".formatted(target)
             )
         );
         CapturingConnection.clear();
