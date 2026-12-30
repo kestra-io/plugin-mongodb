@@ -65,7 +65,7 @@ class ClosedConnectionTest {
                     // closes its side before reading the driver's hello, as mongod does, so the driver reads the end of the stream
                     socket.shutdownOutput();
                 } catch (IOException e) {
-                    // the server was closed, which ends the loop; any other error only affects this connection
+                    // the server was closed, which ends the loop, any other error only affects this connection
                 }
             }
         }, "closing-mongodb");
@@ -97,7 +97,7 @@ class ClosedConnectionTest {
 
     // the server selection timeout keeps its own message after the hint, and stays the cause
     private static void assertNamesTheLikelyCauses(Exception e, String driverError) {
-        assertThat(e.getMessage(), startsWith(MongoDbService.CLOSED_CONNECTION_HINT + ": Timed out while waiting for a server"));
+        assertThat(e.getMessage(), startsWith("%s: Timed out while waiting for a server".formatted(MongoDbService.CLOSED_CONNECTION_HINT)));
         assertThat(e.getMessage(), containsString(driverError));
         assertThat(e.getCause(), instanceOf(MongoTimeoutException.class));
     }
@@ -198,14 +198,14 @@ class ClosedConnectionTest {
 
         var e = assertThrows(RunnableTaskException.class, () -> load.run(runContextFactory.of()));
 
-        assertThat(e.getMessage(), containsString("(0 records applied before it): " + MongoDbService.CLOSED_CONNECTION_HINT + ": Timed out while waiting for a server"));
+        assertThat(e.getMessage(), containsString("(0 records applied before it): %s: Timed out while waiting for a server".formatted(MongoDbService.CLOSED_CONNECTION_HINT)));
         assertThat(e.getMessage(), containsString("Prematurely reached end of stream"));
     }
 
     @Test
     void trigger() {
         var trigger = Trigger.builder()
-            .id("watch_" + IdUtils.create())
+            .id("watch_%s".formatted(IdUtils.create()))
             .type(Trigger.class.getName())
             .connection(connection())
             .database(Property.ofValue("test"))
@@ -232,7 +232,7 @@ class ClosedConnectionTest {
         var e = assertThrows(IllegalStateException.class, () -> insert.run(runContextFactory.of()));
 
         assertThat(e.getMessage(), startsWith("The insert failed before MongoDB confirmed it"));
-        assertThat(e.getMessage(), endsWith(": " + MongoDbService.CLOSED_CONNECTION_HINT + ": Prematurely reached end of stream"));
+        assertThat(e.getMessage(), endsWith(": %s: Prematurely reached end of stream".formatted(MongoDbService.CLOSED_CONNECTION_HINT)));
     }
 
     private URI upload(String content) throws Exception {

@@ -58,7 +58,7 @@ import reactor.core.publisher.Flux;
 @Getter
 @NoArgsConstructor
 public abstract class AbstractLoad extends AbstractTask implements RunnableTask<AbstractLoad.Output> {
-    private static final byte[] UTF8_BOM = {(byte) 0xEF, (byte) 0xBB, (byte) 0xBF};
+    private static final byte[] UTF8_BOM = { (byte) 0xEF, (byte) 0xBB, (byte) 0xBF };
 
     @Schema(
         title = "Source file",
@@ -253,8 +253,8 @@ public abstract class AbstractLoad extends AbstractTask implements RunnableTask<
 
                 // no write result, for example after a network error or a failover
                 throw new WriteFailure(
-                    "The chunk of " + records + " failed and MongoDB returned no result, so it's unknown which of its records were applied (" +
-                        count(this.applied) + " applied before it): " + MongoDbService.errorMessage(e),
+                    "The chunk of %s failed and MongoDB returned no result, so it's unknown which of its records were applied (%s applied before it): %s"
+                        .formatted(records, count(this.applied), MongoDbService.errorMessage(e)),
                     e
                 );
             }

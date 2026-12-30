@@ -98,8 +98,9 @@ class MongoDbServiceTest {
         assertThat(
             MongoDbService.isClosedConnection(
                 new MongoTimeoutException(
-                    "Timed out while waiting for a server that matches ReadPreferenceServerSelector{readPreference=primary}. Client view of cluster state is "
-                        + "{type=UNKNOWN, servers=[{address=mongo:27017, type=UNKNOWN, state=CONNECTING, exception={com.mongodb.MongoSocketReadException: Prematurely reached end of stream}}]"
+                    """
+                        Timed out while waiting for a server that matches ReadPreferenceServerSelector{readPreference=primary}. Client view of cluster state is \
+                        {type=UNKNOWN, servers=[{address=mongo:27017, type=UNKNOWN, state=CONNECTING, exception={com.mongodb.MongoSocketReadException: Prematurely reached end of stream}}]"""
                 )
             ), is(true)
         );
@@ -114,9 +115,10 @@ class MongoDbServiceTest {
         assertThat(
             MongoDbService.isClosedConnection(
                 new MongoTimeoutException(
-                    "Timed out while waiting for a server that matches ReadPreferenceServerSelector{readPreference=primary}. Client view of cluster state is "
-                        + "{type=UNKNOWN, servers=[{address=mongo:27017, type=UNKNOWN, state=CONNECTING, exception={com.mongodb.MongoSocketWriteException: Exception sending message}, "
-                        + "caused by {javax.net.ssl.SSLHandshakeException: Remote host terminated the handshake}, caused by {java.io.EOFException: SSL peer shut down incorrectly}}]"
+                    """
+                        Timed out while waiting for a server that matches ReadPreferenceServerSelector{readPreference=primary}. Client view of cluster state is \
+                        {type=UNKNOWN, servers=[{address=mongo:27017, type=UNKNOWN, state=CONNECTING, exception={com.mongodb.MongoSocketWriteException: Exception sending message}, \
+                        caused by {javax.net.ssl.SSLHandshakeException: Remote host terminated the handshake}, caused by {java.io.EOFException: SSL peer shut down incorrectly}}]"""
                 )
             ), is(true)
         );
@@ -126,8 +128,9 @@ class MongoDbServiceTest {
     void otherConnectionErrorsAreNotReportedAsAClosedConnection() {
         var reset = new MongoSocketReadException("Exception receiving message", new ServerAddress(), new SocketException("Connection reset"));
         var refused = new MongoTimeoutException(
-            "Timed out while waiting for a server that matches WritableServerSelector. Client view of cluster state is "
-                + "{type=UNKNOWN, servers=[{address=mongo:27017, type=UNKNOWN, state=CONNECTING, exception={com.mongodb.MongoSocketOpenException: Exception opening socket}}]"
+            """
+                Timed out while waiting for a server that matches WritableServerSelector. Client view of cluster state is \
+                {type=UNKNOWN, servers=[{address=mongo:27017, type=UNKNOWN, state=CONNECTING, exception={com.mongodb.MongoSocketOpenException: Exception opening socket}}]"""
         );
         // a TLS handshake that fails for another reason, such as an untrusted certificate, is not a closed connection
         var untrusted = new MongoSocketWriteException(
@@ -151,10 +154,11 @@ class MongoDbServiceTest {
 
         assertThat(
             e.getMessage(), is(
-                "MongoDB closed the connection without replying. Likely causes: it has reached its connection limit (`net.maxIncomingConnections`), "
-                    + "it requires TLS and the connection doesn't use it, the connection uses TLS (`tls=true`, `mongodb+srv`, `caCertificate` or "
-                    + "`clientCertificate`) and MongoDB has TLS disabled, it requires a client certificate and `clientCertificate` is missing or not trusted, "
-                    + "or it stopped or restarted. Check the MongoDB server log: Prematurely reached end of stream"
+                """
+                    MongoDB closed the connection without replying. Likely causes: it has reached its connection limit (`net.maxIncomingConnections`), \
+                    it requires TLS and the connection doesn't use it, the connection uses TLS (`tls=true`, `mongodb+srv`, `caCertificate` or \
+                    `clientCertificate`) and MongoDB has TLS disabled, it requires a client certificate and `clientCertificate` is missing or not trusted, \
+                    or it stopped or restarted. Check the MongoDB server log: Prematurely reached end of stream"""
             )
         );
         assertThat(e.getCause(), sameInstance(closed));

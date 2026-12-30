@@ -64,10 +64,11 @@ public abstract class MongoDbService {
     // the same during a TLS handshake, also what a MongoDB with TLS disabled causes when it receives one
     private static final String CLOSED_TLS_HANDSHAKE = "Remote host terminated the handshake";
 
-    static final String CLOSED_CONNECTION_HINT = "MongoDB closed the connection without replying. Likely causes: it has reached its connection limit "
-        + "(`net.maxIncomingConnections`), it requires TLS and the connection doesn't use it, the connection uses TLS (`tls=true`, `mongodb+srv`, "
-        + "`caCertificate` or `clientCertificate`) and MongoDB has TLS disabled, it requires a client certificate and `clientCertificate` is missing "
-        + "or not trusted, or it stopped or restarted. Check the MongoDB server log";
+    static final String CLOSED_CONNECTION_HINT = """
+        MongoDB closed the connection without replying. Likely causes: it has reached its connection limit \
+        (`net.maxIncomingConnections`), it requires TLS and the connection doesn't use it, the connection uses TLS (`tls=true`, `mongodb+srv`, \
+        `caCertificate` or `clientCertificate`) and MongoDB has TLS disabled, it requires a client certificate and `clientCertificate` is missing \
+        or not trusted, or it stopped or restarted. Check the MongoDB server log""";
 
     /**
      * How an ObjectId is rendered in task output. HEX keeps the pre-existing bare hex string; EXTENDED_JSON
@@ -516,10 +517,7 @@ public abstract class MongoDbService {
         return new IllegalStateException("The %s failed %s, so %s. %s: %s".formatted(operation, cause, unknown, retry, errorMessage(e)), e);
     }
 
-    /**
-     * Whether MongoDB closed the connection without replying: either the operation's own connection, or the
-     * monitoring connection, which a server selection timeout only reports in the cluster view of its message.
-     */
+    // a server selection timeout only reports the monitoring connection's error in the cluster view of its message
     static boolean isClosedConnection(Throwable e) {
         return ExceptionUtils.getThrowableList(e).stream().anyMatch(cause ->
         {
