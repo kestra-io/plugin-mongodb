@@ -5,6 +5,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import org.bson.BsonDocument;
 import org.junit.jupiter.api.Test;
 
 import io.kestra.core.junit.annotations.KestraTest;
@@ -83,6 +84,27 @@ class MongoDbNullValueTest {
         assertNullEntry(task.getFilter(), "deletedAt");
         var document = MongoDbService.toDocument(this.runContext(), "filter", task.getFilter());
         assertThat(document.get("deletedAt").isNull(), is(true));
+    }
+
+    @Test
+    void queueSerializationKeepsANullInArrayFilters() throws Exception {
+        var condition = new LinkedHashMap<String, Object>();
+        condition.put("i.sku", "a");
+        condition.put("i.deletedAt", null);
+        var update = JacksonMapper.ofJson().readValue(
+            JacksonMapper.ofJson().writeValueAsString(Update.builder()
+                .id(IdUtils.create())
+                .type(Update.class.getName())
+                .filter(Map.of("_id", 1))
+                .document(Map.of("$set", Map.of("items.$[i].qty", 0)))
+                .arrayFilters(List.of(condition))
+                .build()),
+            Update.class
+        );
+
+        assertNullEntry(((List<?>) update.getArrayFilters()).getFirst(), "i.deletedAt");
+        var arrayFilters = MongoDbService.toDocumentList(this.runContext(), "arrayFilters", update.getArrayFilters());
+        assertThat(((BsonDocument) arrayFilters.getFirst()).get("i.deletedAt").isNull(), is(true));
     }
 
     @Test

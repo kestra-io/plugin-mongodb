@@ -9,6 +9,8 @@ import com.mongodb.MongoException;
 import com.mongodb.MongoWriteConcernException;
 import com.mongodb.client.MongoClient;
 import com.mongodb.client.MongoCollection;
+import com.mongodb.client.model.ReplaceOptions;
+import com.mongodb.client.model.UpdateOptions;
 import com.mongodb.client.result.UpdateResult;
 
 import io.kestra.core.models.annotations.Example;
@@ -35,11 +37,13 @@ import lombok.experimental.SuperBuilder;
 @Schema(
     title = "Update or replace MongoDB documents",
     description = """
-        Runs MongoDB replaceOne, updateOne, or updateMany on a collection. Defaults to UPDATE_ONE; both filter and document accept BSON maps or strings and are rendered from Flow variables. Requires write access; upserts are not exposed.
+        Runs MongoDB replaceOne, updateOne, or updateMany on a collection. Defaults to UPDATE_ONE; both filter and document accept BSON maps or strings and are rendered from Flow variables. Requires write access.
 
         ### Failures
         `UPDATE_MANY` is not atomic: if it fails mid-write (failover, network error, or a failing document such as a duplicate key), some documents may already be updated and the task reports no count.
         Before retrying, check the update is safe to apply twice: `$inc`, `$push` and `$mul` apply again, and an update that changes a field the filter matches on reaches other documents. To make a retry safe, add `"batchId": {"$ne": "{{ execution.id }}"}` to the filter and set `"batchId": "{{ execution.id }}"`.
+        With `upsert: true`, don't add that `batchId` filter: after a first attempt that succeeded, the retry no longer matches the document and inserts a second one, or fails with a duplicate key error when the filter sets `_id`.
+        Filter on `_id` only and use operators that are safe to repeat, such as `$set` and `$setOnInsert`: the failed attempt may already have inserted the document, and a retry then updates it, so `$inc` counts twice.
         """
 )
 @Plugin(
@@ -89,6 +93,47 @@ import lombok.experimental.SuperBuilder;
                     document: '{"$set": { "tags": ["blue", "green", "red"]}}'
                 """
         ),
+        @Example(
+            title = "Count runs per day, creating the counter on the first run of the day.",
+            full = true,
+            code = """
+                id: mongodb_upsert
+                namespace: company.team
+
+                tasks:
+                  - id: count_run
+                    type: io.kestra.plugin.mongodb.Update
+                    connection:
+                      uri: "{{ secret('MONGODB_URI') }}"
+                    database: "my_database"
+                    collection: "counters"
+                    filter:
+                      _id: "{{ execution.startDate | date('yyyy-MM-dd') }}"
+                    document: '{"$inc": {"runs": 1}}'
+                    upsert: true
+                """
+        ),
+        @Example(
+            title = "Update only the array elements that match a condition.",
+            full = true,
+            code = """
+                id: mongodb_array_filters
+                namespace: company.team
+
+                tasks:
+                  - id: zero_sku
+                    type: io.kestra.plugin.mongodb.Update
+                    connection:
+                      uri: "{{ secret('MONGODB_URI') }}"
+                    database: "my_database"
+                    collection: "orders"
+                    filter:
+                      _id: 1
+                    document: '{"$set": {"items.$[i].qty": 0}}'
+                    arrayFilters:
+                      - i.sku: "a"
+                """
+        ),
     },
     metrics = {
         @Metric(
@@ -133,6 +178,51 @@ public class Update extends AbstractTask implements RunnableTask<Update.Output> 
     @PluginProperty(group = "advanced")
     private Property<Operation> operation = Property.ofValue(Operation.UPDATE_ONE);
 
+    @Schema(
+        title = "Insert a document when none matches",
+        description = """
+            When no document matches `filter`, insert one built from the filter's equality fields and `document`; its `_id` is returned in `upsertedId`.
+            Defaults to false.
+            A retry after a failure with an unknown outcome may find the document the first attempt inserted (see the task's Failures section).
+            """
+    )
+    @Builder.Default
+    @PluginProperty(group = "advanced")
+    private Property<Boolean> upsert = Property.ofValue(false);
+
+    @Schema(
+        title = "Array filters",
+        description = """
+            Conditions that select which array elements an `$[identifier]` in `document` updates, as a list of maps or a JSON array string rendered before execution, for example `[{"i.sku": "a"}]` for `{"$set": {"items.$[i].qty": 0}}`.
+            Only with UPDATE_ONE and UPDATE_MANY: REPLACE_ONE fails, because a replacement document has no array update operators.
+            A null map entry is dropped when the flow is parsed; pass a JSON string when a null is needed, for example `'[{"i.deletedAt": null}]'`.
+            """
+    )
+    @PluginProperty(dynamic = true, group = "advanced")
+    @JsonInclude(value = JsonInclude.Include.NON_NULL, content = JsonInclude.Include.ALWAYS)
+    private Object arrayFilters;
+
+    @Schema(
+        title = "Collation",
+        description = """
+            Language rules for comparing strings in `filter`, as a map or a JSON string rendered before execution, for example `{locale: en, strength: 2}` to match regardless of case.
+            Supported fields: `locale`, `caseLevel`, `caseFirst`, `strength`, `numericOrdering`, `alternate`, `maxVariable`, `normalization` and `backwards`, as in `Bulk`; any other field fails.
+            A rendered string such as `"2"` is accepted for `strength`, and `"true"` or `"false"` for the boolean fields, so they can come from an expression.
+            """
+    )
+    @PluginProperty(dynamic = true, group = "advanced")
+    private Object collation;
+
+    @Schema(
+        title = "Index hint",
+        description = """
+            Index MongoDB must use to find the documents: an index name such as `email_1`, or a key pattern as a map or a JSON string, for example `{"email": 1}`.
+            The write fails if no such index exists.
+            """
+    )
+    @PluginProperty(dynamic = true, group = "advanced")
+    private Object hint;
+
     @Override
     public Update.Output run(RunContext runContext) throws Exception {
         Logger logger = runContext.logger();
@@ -146,17 +236,31 @@ public class Update extends AbstractTask implements RunnableTask<Update.Output> 
             throw new IllegalArgumentException("`$set` must not be empty: it changes nothing and can come from a dropped null. Pass `document` as a JSON string when a null is needed, for example '{\"$set\": {\"k\": null}}'.");
         }
 
+        var rUpsert = runContext.render(this.upsert).as(Boolean.class).orElse(false);
+        var rArrayFilters = MongoDbService.toDocumentList(runContext, "arrayFilters", this.arrayFilters);
+        if (rArrayFilters != null && Operation.REPLACE_ONE.equals(rOperation)) {
+            throw new IllegalArgumentException("`arrayFilters` can't be used with REPLACE_ONE: a replacement document has no array update operators. Use UPDATE_ONE or UPDATE_MANY.");
+        }
+        var rCollation = MongoDbService.toCollation(runContext, "collation", this.collation);
+        var rHint = MongoDbService.toHint(runContext, "hint", this.hint);
+
         try (MongoClient client = this.client(runContext)) {
             MongoCollection<Bson> collection = this.collection(runContext, client);
 
             UpdateResult updateResult;
             try {
                 if (Operation.REPLACE_ONE.equals(rOperation)) {
-                    updateResult = collection.replaceOne(bsonFilter, bsonDocument);
-                } else if (Operation.UPDATE_ONE.equals(rOperation)) {
-                    updateResult = collection.updateOne(bsonFilter, bsonDocument);
+                    var options = new ReplaceOptions().upsert(rUpsert).collation(rCollation);
+                    MongoDbService.applyHint(rHint, options::hintString, options::hint);
+                    updateResult = collection.replaceOne(bsonFilter, bsonDocument, options);
                 } else {
-                    updateResult = collection.updateMany(bsonFilter, bsonDocument);
+                    var options = new UpdateOptions().upsert(rUpsert).collation(rCollation).arrayFilters(rArrayFilters);
+                    MongoDbService.applyHint(rHint, options::hintString, options::hint);
+                    if (Operation.UPDATE_ONE.equals(rOperation)) {
+                        updateResult = collection.updateOne(bsonFilter, bsonDocument, options);
+                    } else {
+                        updateResult = collection.updateMany(bsonFilter, bsonDocument, options);
+                    }
                 }
             } catch (MongoWriteConcernException e) {
                 // applied on the primary, only the write concern failed; WriteConcernResult has no nModified, so modifiedCount stays null (see AbstractLoad)

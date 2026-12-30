@@ -52,8 +52,11 @@ dependencies {
     // Kestra
     annotationProcessor group: "io.kestra", name: "processor", version: kestraVersion
     compileOnly group: "io.kestra", name: "core", version: kestraVersion
+    // provided by Kestra at runtime, declared to build core's Ion factory with higher read limits
+    compileOnly "com.fasterxml.jackson.dataformat:jackson-dataformat-ion"
+    compileOnly "com.amazon.ion:ion-java"
 
-    api 'org.mongodb:mongodb-driver-sync:5.16.0'
+    api 'org.mongodb:mongodb-driver-sync:5.17.0'
 }
 
 
@@ -97,6 +100,9 @@ dependencies {
     testImplementation "org.testcontainers:testcontainers:2.0.5"
     testImplementation "org.testcontainers:testcontainers-mongodb:2.0.5"
     testImplementation "org.testcontainers:testcontainers-junit-jupiter:2.0.5"
+
+    // test certificates
+    testImplementation "org.bouncycastle:bcpkix-jdk18on"
 }
 
 /**********************************************************************************************************************\
