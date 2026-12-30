@@ -12,7 +12,6 @@ import org.bson.BsonInt32;
 import org.junit.jupiter.api.Test;
 
 import io.kestra.core.junit.annotations.KestraTest;
-import io.kestra.core.models.conditions.ConditionContext;
 import io.kestra.core.models.property.Property;
 import io.kestra.core.runners.RunContextFactory;
 import io.kestra.core.utils.IdUtils;
@@ -32,19 +31,6 @@ class TriggerWatermarkValidationTest {
     private RunContextFactory runContextFactory;
 
     @Test
-    void arrayWatermarkInAnEarlierDocumentFailsImmediately() throws Exception {
-        var watermark = loadWatermark("u");
-        watermark.document(new BsonDocument("_id", new BsonInt32(1)).append("u", new BsonDateTime(at(1).getTime())));
-
-        var withArray = new BsonDocument("_id", new BsonInt32(2))
-            .append("u", new BsonArray(List.of(new BsonDateTime(at(0).getTime()), new BsonDateTime(at(5).getTime()))));
-
-        var error = assertThrows(IllegalStateException.class, () -> watermark.document(withArray));
-        assertThat(error.getMessage(), containsString("must hold a single value"));
-        assertThat(error.getMessage(), containsString("ARRAY"));
-    }
-
-    @Test
     void documentWatermarkInAnEarlierDocumentFailsImmediately() throws Exception {
         var watermark = loadWatermark("u");
         var withSubdocument = new BsonDocument("_id", new BsonInt32(1))
@@ -53,6 +39,7 @@ class TriggerWatermarkValidationTest {
         var error = assertThrows(IllegalStateException.class, () -> watermark.document(withSubdocument));
         assertThat(error.getMessage(), containsString("must hold a single value"));
         assertThat(error.getMessage(), containsString("DOCUMENT"));
+        assertThat(error.getMessage(), containsString("{\"_id\": 1}"));
     }
 
     @Test
@@ -64,22 +51,6 @@ class TriggerWatermarkValidationTest {
         var error = assertThrows(IllegalStateException.class, () -> watermark.document(withArrayParent));
         assertThat(error.getMessage(), containsString("must hold a single value"));
         assertThat(error.getMessage(), containsString("ARRAY"));
-    }
-
-    @Test
-    void projectionTransformingWatermarkFieldIsRejected() {
-        var trigger = baseTrigger("u")
-            .projection(
-                Map.of(
-                    "title", 1,
-                    "u", Map.of("$dateToString", Map.of("format", "%Y-%m-%d %H:%M", "date", "$u"))
-                )
-            )
-            .build();
-
-        var error = assertThrows(IllegalArgumentException.class, () -> evaluate(trigger));
-        assertThat(error.getMessage(), containsString("projection"));
-        assertThat(error.getMessage(), containsString("u"));
     }
 
     @Test
@@ -105,12 +76,25 @@ class TriggerWatermarkValidationTest {
     }
 
     @Test
+    void projectionChangingAPartOrParentOfDottedWatermarkFieldIsRejected() throws Exception {
+        var hook = loadWatermark("meta.updatedAt");
+        for (var projection : List.of(
+            "{\"meta.updatedAt.x\": 1}",
+            "{\"meta\": 0}",
+            "{\"meta\": {\"$elemMatch\": {}}}"
+        )) {
+            assertThrows(IllegalArgumentException.class, () -> hook.projection(BsonDocument.parse(projection)), projection);
+        }
+    }
+
+    @Test
     void inclusionProjectionForWatermarkFieldIsAccepted() throws Exception {
         var hook = loadWatermark("meta.updatedAt");
         assertDoesNotThrow(() -> hook.projection(BsonDocument.parse("{\"title\": 1, \"meta.updatedAt\": 1}")));
         assertDoesNotThrow(() -> hook.projection(BsonDocument.parse("{\"title\": true, \"meta\": true}")));
         assertDoesNotThrow(() -> hook.projection(BsonDocument.parse("{\"meta\": {\"updatedAt\": 1}}")));
         assertDoesNotThrow(() -> hook.projection(BsonDocument.parse("{\"secret\": 0}")));
+        assertDoesNotThrow(() -> hook.projection(BsonDocument.parse("{\"meta.updatedAt\": 2}")));
     }
 
     private TriggerWatermark loadWatermark(String field) throws Exception {
@@ -136,7 +120,7 @@ class TriggerWatermarkValidationTest {
     }
 
     private void evaluate(Trigger trigger) throws Exception {
-        Map.Entry<ConditionContext, io.kestra.core.models.triggers.Trigger> context = TestsUtils.mockTrigger(runContextFactory, trigger);
+        var context = TestsUtils.mockTrigger(runContextFactory, trigger);
         trigger.evaluate(context.getKey(), context.getValue());
     }
 

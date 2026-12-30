@@ -150,7 +150,7 @@ final class TriggerWatermark implements Find.QueryHook {
             return;
         }
 
-        var value = validateDocument(lastDocument);
+        var value = valueAt(lastDocument, field);
 
         var position = new BsonDocument("field", new BsonString(field)).append("value", value);
         if (!field.equals(ID)) {
@@ -171,13 +171,14 @@ final class TriggerWatermark implements Find.QueryHook {
         if (value == null || value.isNull()) {
             throw new IllegalStateException("The returned documents don't contain the watermark field '" + field + "': include it in `projection`.");
         }
-        if (value.isArray() || value.isDocument()) {
-            throw new IllegalStateException(
-                "The watermark field '" + field + "' must hold a single value such as a date, a number, a string or an ObjectId, not " + value.getBsonType() + "."
-            );
-        }
         if (!field.equals(ID) && document.get(ID) == null) {
             throw new IllegalStateException("The returned documents don't contain `_id`, which the watermark needs: don't exclude it in `projection`.");
+        }
+        if (value.isArray() || value.isDocument()) {
+            throw new IllegalStateException(
+                "The watermark field '" + field + "' must hold a single value such as a date, a number, a string or an ObjectId, not " + value.getBsonType()
+                    + " in document " + new BsonDocument(ID, document.get(ID)).toJson() + ": fix or remove that document, or choose another `watermarkField`."
+            );
         }
         return value;
     }
@@ -218,10 +219,8 @@ final class TriggerWatermark implements Find.QueryHook {
     }
 
     private static boolean isInclusion(BsonValue value) {
-        if (value.isBoolean()) {
-            return value.asBoolean().getValue();
-        }
-        return value.isNumber() && value.asNumber().doubleValue() == 1.0;
+        // MongoDB treats any non-zero number as an inclusion.
+        return value.isNumber() ? value.asNumber().doubleValue() != 0 : value.isBoolean() && value.asBoolean().getValue();
     }
 
     private static boolean isExpression(BsonDocument document) {
